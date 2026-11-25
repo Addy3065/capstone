@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ name }} · Vision Assist family view</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --bg:#09090d; --card:#14141b; --line:#2a2a36; --fg:#f5f5f7; --mut:#a1a1ad; --y:#ffd60a; --red:#ff453a; --ok:#32d74b; --or:#ff9f0a; --blue:#0a84ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; align-items:center; gap:14px; padding:18px 22px; border-bottom:1px solid var(--line); }
+  .logo { width:44px; height:44px; border-radius:14px; background:var(--y); display:grid; place-items:center; font-size:24px; }
+  h1 { font-size:20px; margin:0; } .sub { color:var(--mut); font-size:13px; }
+  main { max-width:1200px; margin:0 auto; padding:18px; display:grid; gap:16px; grid-template-columns: 2fr 1fr; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:16px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--mut); margin:0 0 12px; }
+  #map { height:380px; border-radius:14px; }
+  .sos { grid-column:1/-1; background:#3a0d0b; border:2px solid var(--red); border-radius:18px; padding:16px 18px; display:none; align-items:center; gap:14px; }
+  .sos a { margin-left:auto; background:var(--red); color:#fff; padding:10px 16px; border-radius:12px; text-decoration:none; font-weight:700; }
+  .stats { display:grid; grid-template-columns:repeat(5,1fr); gap:8px; }
+  .stat { background:#1f1f29; border-radius:12px; padding:10px; text-align:center; } .stat b { display:block; font-size:22px; }
+  .stat span { color:var(--mut); font-size:12px; }
+  .row { display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--line); font-size:14px; gap:10px; }
+  .row:last-child { border:0; } .row span:first-child { color:var(--mut); }
+  .ev { display:flex; gap:10px; padding:9px 0; border-bottom:1px solid var(--line); font-size:14px; }
+  .ev i { width:9px; height:9px; border-radius:50%; margin-top:6px; flex:none; }
+  .ev small { color:var(--mut); display:block; }
+  .gallery { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
+  .gallery figure { margin:0; background:#1f1f29; border-radius:12px; overflow:hidden; }
+  .gallery img { width:100%; height:110px; object-fit:cover; display:block; }
+  .gallery figcaption { padding:8px; font-size:12px; color:var(--mut); }
+  .pill { display:inline-block; padding:3px 10px; border-radius:20px; font-size:12px; font-weight:700; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">👓</div>
+  <div><h1>{{ name }}</h1><div class="sub" id="updated">Family view · updates every 10 seconds</div></div>
+</header>
+<main>
+  <div class="sos" id="sos"><b style="font-size:20px">🚨 EMERGENCY ALERT ACTIVE</b><span id="sosInfo"></span><a id="sosLink" href="#">Open live tracking</a></div>
+  <section class="card"><h2>Location (last 24 h)</h2><div id="map"></div><div class="row"><span>Last update</span><span id="locAt">–</span></div></section>
+  <section style="display:grid;gap:16px;align-content:start">
+    <div class="card"><h2>Status</h2><div id="status"></div></div>
+    <div class="card"><h2>Medical</h2><div id="medical"></div></div>
+  </section>
+  <section class="card"><h2>Last 24 hours</h2><div class="stats" id="stats"></div></section>
+  <section class="card" style="grid-row:span 2"><h2>Activity</h2><div id="events"></div></section>
+  <section class="card"><h2>What the camera saw</h2><div class="gallery" id="gallery"></div></section>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  const api = "/api/care/{{ token }}/";
+  const colors = { critical: "#ff453a", warning: "#ff9f0a", info: "#0a84ff" };
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const when = (t) => t ? new Date(t).toLocaleString() : "–";
+  let map = null, marker, line, centered = false;
+  try {
+    map = L.map("map").setView([20.59, 78.96], 4);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+  } catch (e) {
+    document.getElementById("map").innerHTML = '<p style="color:#a1a1ad;padding:20px">Map unavailable offline. <a id="gmap" style="color:#ffd60a" target="_blank">Open in Google Maps</a></p>';
+  }
+  const row = (k, v) => `<div class="row"><span>${esc(k)}</span><span>${v}</span></div>`;
+  const pill = (ok, a, b) => `<span class="pill" style="background:${ok ? "#32d74b33" : "#ff453a33"};color:${ok ? "#32d74b" : "#ff453a"}">${ok ? a : b}</span>`;
+  async function refresh() {
+    try {
+      const d = await (await fetch(api)).json();
+      document.getElementById("updated").textContent = "Family view · updated " + new Date().toLocaleTimeString();
+      const sos = document.getElementById("sos");
+      sos.style.display = d.sos ? "flex" : "none";
+      if (d.sos) { document.getElementById("sosInfo").textContent = `${d.sos.trigger} · ${when(d.sos.at)}`; document.getElementById("sosLink").href = d.sos.track; }
+      if (d.location) {
+        const ll = [d.location.lat, d.location.lng];
+        if (map) {
+          marker ? marker.setLatLng(ll) : (marker = L.marker(ll).addTo(map));
+          if (line) map.removeLayer(line);
+          if (d.trail.length > 1) line = L.polyline(d.trail, { color: "#ffd60a", weight: 4 }).addTo(map);
+          if (!centered) { map.setView(ll, 16); centered = true; }
+        } else {
+          const g = document.getElementById("gmap");
+          if (g) g.href = `https://maps.google.com/?q=${ll[0]},${ll[1]}`;
+        }
+        document.getElementById("locAt").textContent = `${when(d.location.at)} · ${d.location.source} GPS`;
+      }
+      const dev = d.device;
+      document.getElementById("status").innerHTML =
+        row("Mode", d.mode === "device" ? "Smart glasses" : "Phone only") +
+        (dev ? row(dev.name, pill(dev.online, "Online", "Offline")) + row("Glasses battery", dev.battery != null ? Math.round(dev.battery) + "%" : "–") + row("Obstacle sensor", dev.distance_cm != null ? Math.round(dev.distance_cm) + " cm" : "–") : "") +
+        d.cameras.map((c) => row(c.name, c.last_ok ? "seen " + when(c.last_ok) : "not used yet")).join("");
+      document.getElementById("medical").innerHTML =
+        row("Phone", d.phone ? `<a style="color:#ffd60a" href="tel:${esc(d.phone)}">${esc(d.phone)}</a>` : "–") + row("Blood group", esc(d.blood_group) || "–") +
+        `<p style="font-size:14px;color:#ddd;margin:8px 0 0">${esc(d.medical_notes) || "No medical notes"}</p>`;
+      const labels = { detection: "Scans", ocr: "Reads", obstacle: "Obstacles", fall: "Falls", sos: "SOS" };
+      document.getElementById("stats").innerHTML = Object.entries(labels).map(([k, l]) => `<div class="stat"><b>${d.stats[k]}</b><span>${l}</span></div>`).join("");
+      document.getElementById("events").innerHTML = d.events.map((e) =>
+        `<div class="ev"><i style="background:${colors[e.severity]}"></i><div>${esc(e.message)}<small>${esc(e.kind)} · ${esc(e.source)} · ${when(e.at)}</small></div></div>`).join("") || "<p>No activity yet</p>";
+      document.getElementById("gallery").innerHTML = d.vision.map((v) =>
+        `<figure><img src="${esc(v.image)}" alt=""><figcaption><b>${esc(v.task)}</b> · ${esc(v.summary).slice(0, 90)}</figcaption></figure>`).join("") || "<p style='color:#a1a1ad'>No images yet</p>";
+    } catch (e) {}
+  }
+  refresh();
+  setInterval(refresh, 10000);
+</script>
+</body>
+</html>

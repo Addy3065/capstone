@@ -1,0 +1,244 @@
+import logging
+from datetime import timedelta
+
+import requests
+from django.conf import settings
+from django.core.files.base import ContentFile
+from django.utils import timezone
+
+from .models import Event, LocationPoint, SOSAlert, Telemetry, VisionResult
+from .vision import engine, load_image
+
+log = logging.getLogger("core")
+
+
+def record_event(user, kind, message, severity=Event.Severity.INFO, source="phone", device=None, data=None,
+                 latitude=None, longitude=None):
+    if user is None:
+        return None
+    return Event.objects.create(
+        user=user, kind=kind, message=message[:255], severity=severity, source=source, device=device,
+        data=data or {}, latitude=latitude, longitude=longitude,
+    )
+
+
+def recent_event_exists(user, kind, seconds, device=None):
+    qs = Event.objects.filter(user=user, kind=kind, created_at__gte=timezone.now() - timedelta(seconds=seconds))
+    if device:
+        qs = qs.filter(device=device)
+    return qs.exists()
+
+
+def last_location(user):
+    return LocationPoint.objects.filter(user=user).first()
+
+
+def public_url(request, path):
+    base = settings.PUBLIC_BASE_URL.rstrip("/")
+    if base:
+        return f"{base}{path}"
+    return request.build_absolute_uri(path) if request else path
+
+
+def sos_message(alert, request=None):
+    profile = getattr(alert.user, "profile", None)
+    name = (profile and profile.full_name) or alert.user.username
+    lines = [f"EMERGENCY SOS from {name} ({alert.get_trigger_display()})."]
+    if alert.maps_url:
+        lines.append(f"Location: {alert.maps_url}")
+    if alert.address:
+        lines.append(alert.address)
+    lines.append(f"Live tracking: {public_url(request, f'/track/{alert.share_token}/')}")
+    return "\n".join(lines)
+
+
+def send_sms(to, body):
+    cfg = settings.TWILIO
+    if not (cfg["SID"] and cfg["TOKEN"] and cfg["FROM"]):
+        return False
+    try:
+        r = requests.post(
+            f"https://api.twilio.com/2010-04-01/Accounts/{cfg['SID']}/Messages.json",
+            data={"To": to, "From": cfg["FROM"], "Body": body},
+            auth=(cfg["SID"], cfg["TOKEN"]),
+            timeout=10,
+        )
+        return r.status_code < 300
+    except requests.RequestException as exc:
+        log.warning("SMS to %s failed: %s", to, exc)
+        return False
+
+
+def trigger_sos(user, trigger=SOSAlert.Trigger.APP, latitude=None, longitude=None, address="", note="",
+                device=None, request=None):
+    active = SOSAlert.objects.filter(user=user, status=SOSAlert.Status.ACTIVE).first()
+    if active:
+        if latitude is not None:
+            active.latitude, active.longitude = latitude, longitude
+            active.save(update_fields=["latitude", "longitude", "updated_at"])
+        return active, False
+
+    if latitude is None:
+        point = last_location(user)
+        if device and device.gps_fix:
+            latitude, longitude = device.latitude, device.longitude
+        elif point:
+            latitude, longitude = point.latitude, point.longitude
+
+    alert = SOSAlert.objects.create(
+        user=user, trigger=trigger, latitude=latitude, longitude=longitude, address=address, note=note, device=device
+    )
+    body = sos_message(alert, request)
+    notified = []
+    for contact in user.contacts.filter(notify_sms=True):
+        notified.append({"name": contact.name, "phone": contact.phone, "server_sms": send_sms(contact.phone, body)})
+    alert.notified = notified
+    alert.save(update_fields=["notified"])
+    record_event(
+        user, Event.Kind.SOS, f"SOS triggered ({alert.get_trigger_display()})", Event.Severity.CRITICAL,
+        source="device" if device else "phone", device=device, data={"alert": str(alert.id)},
+        latitude=latitude, longitude=longitude,
+    )
+    if device:
+        device.commands.create(command="speak", payload={"text": "Emergency alert sent to your contacts."})
+    return alert, True
+
+
+def known_faces(user):
+    if user is None or not user.is_authenticated:
+        return []
+    return [(p.name, p.embeddings) for p in user.known_people.all() if p.embeddings]
+
+
+def run_vision(user, upload, task, source="phone", device=None, camera=None):
+    img = load_image(upload, rotate=camera.rotate if camera else 0)
+    out = engine.run(task, img, known=known_faces(user))
+    result = VisionResult(
+        user=user, device=device, camera=camera, source=source, task=task, detections=out.get("objects", []),
+        text=out.get("text", ""), summary=out["summary"][:500], hazard=out.get("hazard", False),
+        latency_ms=out["latency_ms"], width=out["width"], height=out["height"],
+    )
+    if settings.VISION["KEEP_IMAGES"] and user is not None:
+        upload.seek(0)
+        result.image.save(getattr(upload, "name", "frame.jpg").split("/")[-1], ContentFile(upload.read()), save=False)
+    if user is not None:
+        result.save()
+        kind = Event.Kind.OCR if task in ("ocr", "money") else Event.Kind.DETECTION
+        severity = Event.Severity.WARNING if result.hazard else Event.Severity.INFO
+        record_event(user, kind, result.summary, severity, source=source, device=device,
+                     data={"vision_id": result.id, "task": task})
+    return result, out
+
+
+def ingest_telemetry(device, data, ip=None):
+    gps = data.get("gps") or {}
+    now = timezone.now()
+    prev_battery = device.battery_percent
+
+    for field in ("battery_percent", "battery_voltage", "is_charging", "distance_cm", "firmware"):
+        if field in data and data[field] is not None:
+            setattr(device, field, data[field])
+    if "leds" in data:
+        device.leds = data["leds"]
+    device.gps_fix = bool(gps.get("fix"))
+    if gps.get("satellites") is not None:
+        device.satellites = gps["satellites"]
+    if device.gps_fix and gps.get("lat") is not None:
+        device.latitude, device.longitude = gps["lat"], gps["lng"]
+    device.last_seen = now
+    device.ip_address = ip
+    device.save()
+
+    Telemetry.objects.create(
+        device=device, battery_percent=data.get("battery_percent"), battery_voltage=data.get("battery_voltage"),
+        distance_cm=data.get("distance_cm"), accel=data.get("accel"), gyro=data.get("gyro"), rails=data.get("rails"),
+        temperature_c=data.get("temperature_c"), cpu_load=data.get("cpu_load"),
+    )
+
+    user = device.owner
+    if user is None:
+        return
+
+    if device.gps_fix and gps.get("lat") is not None:
+        last = LocationPoint.objects.filter(user=user, source="device").first()
+        if not last or (now - last.created_at).total_seconds() >= 10:
+            LocationPoint.objects.create(
+                user=user, device=device, source="device", latitude=gps["lat"], longitude=gps["lng"],
+                accuracy=gps.get("accuracy"), speed=gps.get("speed"), heading=gps.get("heading"),
+            )
+        active = SOSAlert.objects.filter(user=user, status=SOSAlert.Status.ACTIVE).first()
+        if active:
+            active.latitude, active.longitude = gps["lat"], gps["lng"]
+            active.save(update_fields=["latitude", "longitude", "updated_at"])
+
+    low = settings.SAFETY["LOW_BATTERY_PERCENT"]
+    pct = data.get("battery_percent")
+    if pct is not None and pct <= low and (prev_battery is None or prev_battery > low):
+        record_event(user, Event.Kind.BATTERY, f"Glasses battery low: {pct:.0f}%", Event.Severity.WARNING,
+                     source="device", device=device)
+
+    dist = data.get("distance_cm")
+    limit = user.profile.obstacle_alert_cm if hasattr(user, "profile") else settings.SAFETY["OBSTACLE_CM"]
+    if dist is not None and 0 < dist <= limit and not recent_event_exists(user, Event.Kind.OBSTACLE, 10, device):
+        record_event(user, Event.Kind.OBSTACLE, f"Obstacle {dist / 100:.1f} meters ahead", Event.Severity.WARNING,
+                     source="device", device=device, data={"distance_cm": dist})
+
+
+def pending_commands(device):
+    cmds = list(device.commands.filter(status="pending"))
+    if cmds:
+        device.commands.filter(id__in=[c.id for c in cmds]).update(status="sent", updated_at=timezone.now())
+    return cmds
+
+
+def device_settings(device):
+    profile = getattr(device.owner, "profile", None) if device.owner else None
+    if not profile:
+        return {}
+    return {
+        "speech_rate": profile.speech_rate,
+        "fall_detection": profile.fall_detection,
+        "fall_sensitivity": profile.fall_sensitivity,
+        "obstacle_alert_cm": profile.obstacle_alert_cm,
+        "sos_countdown": profile.sos_countdown,
+        "language": profile.language,
+    }
+
+
+
+def camera_vision(user, camera, task):
+    from .cameras import fetch_snapshot
+    frame = fetch_snapshot(camera)
+    camera.last_ok, camera.last_error = timezone.now(), ""
+    camera.save(update_fields=["last_ok", "last_error", "updated_at"])
+    return run_vision(user, frame, task, source="camera", camera=camera)
+
+
+def care_payload(user, request=None):
+    profile = user.profile
+    point = user.locations.first()
+    device = user.devices.order_by("-last_seen").first()
+    alert = user.sos_alerts.filter(status="active").first()
+    since = timezone.now() - timedelta(hours=24)
+    events = user.events.filter(created_at__gte=since)
+    vision = user.vision_results.exclude(image="")[:6]
+    return {
+        "name": profile.full_name or user.username,
+        "mode": profile.mode,
+        "blood_group": profile.blood_group,
+        "medical_notes": profile.medical_notes,
+        "phone": profile.phone,
+        "location": {"lat": point.latitude, "lng": point.longitude, "accuracy": point.accuracy,
+                     "source": point.source, "at": point.created_at} if point else None,
+        "trail": list(user.locations.filter(created_at__gte=since)[:300].values_list("latitude", "longitude"))[::-1],
+        "sos": {"trigger": alert.get_trigger_display(), "at": alert.created_at,
+                "track": f"/track/{alert.share_token}/"} if alert else None,
+        "device": {"name": device.name, "online": device.is_online, "battery": device.battery_percent,
+                   "distance_cm": device.distance_cm, "last_seen": device.last_seen} if device else None,
+        "cameras": [{"name": c.name, "last_ok": c.last_ok} for c in user.cameras.all()],
+        "stats": {k: events.filter(kind=k).count() for k in ("detection", "ocr", "obstacle", "fall", "sos")},
+        "events": [{"kind": e.kind, "severity": e.severity, "source": e.source, "message": e.message,
+                    "at": e.created_at} for e in user.events.all()[:25]],
+        "vision": [{"task": v.get_task_display(), "summary": v.summary, "at": v.created_at,
+                    "image": request.build_absolute_uri(v.image.url) if request else v.image.url} for v in vision],
+    }

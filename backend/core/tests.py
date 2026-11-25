@@ -1,0 +1,199 @@
+import base64
+import io
+from unittest.mock import patch
+
+from django.test import TestCase
+from PIL import Image
+from rest_framework.test import APIClient
+
+from .models import Device, Event, SOSAlert
+
+FAKE = {
+    "objects": [{"label": "person", "hazard": True, "distance_m": 0.8}],
+    "summary": "Caution! person very close ahead.",
+    "hazard": True,
+    "width": 64,
+    "height": 48,
+    "latency_ms": 5,
+}
+
+
+def jpeg():
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), "white").save(buf, "JPEG")
+    buf.seek(0)
+    buf.name = "frame.jpg"
+    return buf
+
+
+class FlowTests(TestCase):
+    def setUp(self):
+        self.c = APIClient()
+        r = self.c.post("/api/auth/register/", {"username": "asha", "password": "secret12", "full_name": "Asha"},
+                        format="json")
+        self.assertEqual(r.status_code, 201)
+        self.c.credentials(HTTP_AUTHORIZATION=f"Token {r.data['token']}")
+
+    def test_login_and_profile(self):
+        r = APIClient().post("/api/auth/login/", {"username": "asha", "password": "secret12"}, format="json")
+        self.assertIn("token", r.data)
+        r = self.c.patch("/api/auth/me/", {"profile": {"mode": "device", "blood_group": "O+"}}, format="json")
+        self.assertEqual(r.data["profile"]["mode"], "device")
+
+    def test_contacts_and_sos(self):
+        self.c.post("/api/contacts/", {"name": "Ravi", "phone": "+911234567890"}, format="json")
+        r = self.c.post("/api/sos/", {"latitude": 12.97, "longitude": 77.59, "trigger": "fall"}, format="json")
+        self.assertEqual(r.status_code, 201)
+        self.assertIn("maps.google.com", r.data["message"])
+        self.assertEqual(len(r.data["contacts"]), 1)
+        again = self.c.post("/api/sos/", {}, format="json")
+        self.assertEqual(again.status_code, 200)
+        page = self.c.get(f"/track/{r.data['share_token']}/")
+        self.assertContains(page, "EMERGENCY")
+        self.c.post("/api/locations/", {"latitude": 12.98, "longitude": 77.6}, format="json")
+        track = APIClient().get(f"/api/track/{r.data['share_token']}/")
+        self.assertEqual(track.data["latitude"], 12.98)
+        self.c.post(f"/api/sos/{r.data['id']}/cancel/")
+        self.assertEqual(SOSAlert.objects.get().status, "cancelled")
+
+    @patch("core.services.engine.run", return_value=FAKE)
+    def test_vision(self, _):
+        r = self.c.post("/api/vision/detect/", {"image": jpeg()}, format="multipart")
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.data["hazard"])
+        self.assertEqual(r.data["speak"], FAKE["summary"])
+        self.assertEqual(self.c.get("/api/vision/history/").data[0]["task"], "detect")
+        self.assertEqual(Event.objects.filter(kind="detection", severity="warning").count(), 1)
+
+    @patch("core.services.engine.run", return_value=FAKE)
+    def test_device_flow(self, _):
+        dev = APIClient()
+        r = dev.post("/api/device/register/", {"device_id": "cm4-001", "name": "Glasses"}, format="json")
+        key, code = r.data["api_key"], r.data["pairing_code"]
+        self.assertEqual(len(code), 6)
+        self.assertEqual(dev.post("/api/device/register/", {"device_id": "cm4-001"}, format="json").status_code, 409)
+        dev.credentials(HTTP_X_DEVICE_KEY=key)
+
+        r = dev.post("/api/device/telemetry/", {"battery_percent": 80}, format="json")
+        self.assertFalse(r.data["paired"])
+        r = self.c.post("/api/devices/pair/", {"pairing_code": code}, format="json")
+        self.assertEqual(r.status_code, 200)
+        device_pk = r.data["id"]
+
+        r = dev.post("/api/device/telemetry/", {
+            "battery_percent": 10, "distance_cm": 50,
+            "gps": {"fix": True, "lat": 12.9, "lng": 77.5, "satellites": 7},
+        }, format="json")
+        self.assertTrue(r.data["paired"])
+        self.assertEqual(r.data["commands"][0]["command"], "speak")
+        kinds = set(Event.objects.values_list("kind", flat=True))
+        self.assertTrue({"battery", "obstacle", "device"} <= kinds)
+
+        self.c.post(f"/api/devices/{device_pk}/commands/", {"command": "detect"}, format="json")
+        cmds = dev.get("/api/device/commands/").data
+        self.assertEqual(cmds[0]["command"], "detect")
+        dev.post(f"/api/device/commands/{cmds[0]['id']}/", {"status": "done"}, format="json")
+
+        r = dev.post("/api/device/frame/", {"image": jpeg(), "task": "detect"}, format="multipart")
+        self.assertEqual(r.data["speak"], FAKE["summary"])
+
+        dev.post("/api/device/event/", {"type": "fall"}, format="json")
+        r = dev.post("/api/device/event/", {"type": "sos", "data": {"trigger": "device_fall"}}, format="json")
+        alert = SOSAlert.objects.get(pk=r.data["alert"])
+        self.assertEqual((alert.trigger, alert.latitude), ("device_fall", 12.9))
+
+        dash = self.c.get("/api/dashboard/").data
+        self.assertEqual(dash["today"]["falls"], 1)
+        self.assertTrue(dash["device"]["is_online"])
+        since = self.c.get("/api/events/", {"since_id": 0}).data
+        self.assertGreater(len(since), 4)
+        self.assertEqual(Device.objects.get().owner.username, "asha")
+
+    @patch("core.services.engine.run", return_value=FAKE)
+    def test_vision_base64_and_places(self, _):
+        b64 = base64.b64encode(jpeg().read()).decode()
+        r = self.c.post("/api/vision/ocr/", {"image_b64": b64, "source": "phone"}, format="json")
+        self.assertEqual(r.status_code, 200)
+        bad = self.c.post("/api/vision/ocr/", {"image_b64": "not-an-image"}, format="json")
+        self.assertEqual(bad.status_code, 400)
+        r = self.c.post("/api/places/", {"name": "Home", "kind": "home", "latitude": 12.9, "longitude": 77.5},
+                        format="json")
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(self.c.get("/api/places/").data[0]["name"], "Home")
+        self.assertEqual(self.c.get("/api/health/").data["user"], "asha")
+
+    def test_requires_auth(self):
+        self.assertEqual(APIClient().get("/api/dashboard/").status_code, 401)
+        self.assertEqual(APIClient().get("/api/health/").status_code, 200)
+
+
+class PlatformTests(TestCase):
+    def setUp(self):
+        self.c = APIClient()
+        r = self.c.post("/api/auth/register/", {"username": "meera", "password": "secret12"}, format="json")
+        self.c.credentials(HTTP_AUTHORIZATION=f"Token {r.data['token']}")
+
+    def frame(self):
+        buf = jpeg()
+        buf.name = "camera.jpg"
+        return buf
+
+    @patch("core.services.engine.run", return_value=FAKE)
+    def test_wifi_camera_flow(self, _):
+        r = self.c.post("/api/cameras/", {"name": "ESP32 glasses", "kind": "esp32", "url": "http://10.0.0.9"},
+                        format="json")
+        self.assertEqual(r.status_code, 201)
+        self.assertTrue(r.data["is_default"])
+        self.assertEqual(r.data["snapshot_url"], "http://10.0.0.9/capture")
+        cam_id, token = r.data["id"], r.data["token"]
+        with patch("core.views.fetch_snapshot", side_effect=lambda *a, **k: self.frame()):
+            snap = self.c.get(f"/api/cameras/{cam_id}/snapshot/")
+            self.assertEqual(snap["Content-Type"], "image/jpeg")
+        with patch("core.cameras.fetch_snapshot", side_effect=lambda *a, **k: self.frame()):
+            r = self.c.post("/api/vision/detect/", {"camera_id": cam_id}, format="json")
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.data["source"], "camera")
+            hook = APIClient()
+            r = hook.post("/api/camera/hook/", {"button": "read"}, format="json", HTTP_X_CAMERA_TOKEN=token)
+            self.assertEqual(r.data["speak"], FAKE["summary"])
+        r = APIClient().post("/api/camera/hook/", {"button": "sos"}, format="json", HTTP_X_CAMERA_TOKEN=token)
+        self.assertIn("alert", r.data)
+        self.assertEqual(APIClient().post("/api/camera/hook/", {}, HTTP_X_CAMERA_TOKEN="bad").status_code, 401)
+        r = self.c.post("/api/vision/detect/", {"camera_id": cam_id}, format="json")
+        self.assertEqual(r.status_code, 502)
+
+    def test_known_people(self):
+        with patch("core.analysis.faces.enroll", return_value=[0.1] * 128):
+            r = self.c.post("/api/people/", {"name": "Ravi", "relation": "Brother", "image": jpeg()},
+                            format="multipart")
+            self.assertEqual(r.status_code, 201)
+            self.assertEqual(r.data["samples"], 1)
+            r = self.c.post(f"/api/people/{r.data['id']}/add_photo/", {"image": jpeg()}, format="multipart")
+            self.assertEqual(r.data["samples"], 2)
+        with patch("core.analysis.faces.enroll", return_value=None):
+            r = self.c.post("/api/people/", {"name": "X", "image": jpeg()}, format="multipart")
+            self.assertEqual(r.status_code, 400)
+
+    def test_family_dashboard(self):
+        link = self.c.get("/api/care-link/").data["url"]
+        token = link.rstrip("/").split("/")[-1]
+        self.c.post("/api/locations/", {"latitude": 12.9, "longitude": 77.6}, format="json")
+        data = APIClient().get(f"/api/care/{token}/").data
+        self.assertEqual(data["location"]["lat"], 12.9)
+        self.assertContains(APIClient().get(f"/care/{token}/"), "Family view")
+        new = self.c.post("/api/care-link/").data["url"]
+        self.assertNotEqual(new, link)
+        self.assertEqual(APIClient().get(f"/api/care/{token}/").status_code, 404)
+
+
+class RealFaceTests(TestCase):
+    def test_people_output_is_json_safe(self):
+        import json
+        from .analysis import faces
+        try:
+            faces.load()
+        except Exception:
+            self.skipTest("face models not available offline")
+        from .vision import engine
+        img = Image.new("RGB", (320, 240), "white")
+        json.dumps(engine.run("people", img, known=[]))

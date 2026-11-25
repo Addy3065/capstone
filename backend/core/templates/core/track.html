@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SOS – {{ data.name }}</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --bg:#0b0b0f; --card:#16161d; --fg:#f5f5f7; --mut:#9a9aa5; --red:#ff3b30; --ok:#34c759; --y:#ffd60a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:16px 20px; display:flex; align-items:center; gap:12px; border-bottom:1px solid #222; }
+  .dot { width:14px; height:14px; border-radius:50%; background:var(--red); box-shadow:0 0 0 0 rgba(255,59,48,.7); animation:p 1.5s infinite; }
+  .dot.off { background:var(--ok); animation:none; }
+  @keyframes p { 70% { box-shadow:0 0 0 14px rgba(255,59,48,0); } 100% { box-shadow:0 0 0 0 rgba(255,59,48,0); } }
+  h1 { font-size:20px; margin:0; }
+  #map { height:58vh; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; padding:14px; }
+  .card { background:var(--card); border-radius:12px; padding:12px 14px; }
+  .k { color:var(--mut); font-size:12px; text-transform:uppercase; letter-spacing:.06em; }
+  .v { font-size:16px; margin-top:4px; word-break:break-word; }
+  a.btn { display:inline-block; margin:0 14px 18px; padding:12px 16px; background:var(--y); color:#000; border-radius:10px; text-decoration:none; font-weight:600; }
+</style>
+</head>
+<body>
+<header>
+  <div id="dot" class="dot {% if data.status != 'active' %}off{% endif %}"></div>
+  <div>
+    <h1 id="title">{% if data.status == 'active' %}EMERGENCY – {{ data.name }}{% else %}{{ data.name }} is safe{% endif %}</h1>
+    <div class="k" id="sub">{{ data.trigger }} · started {{ data.created_at|date:"d M, H:i" }}</div>
+  </div>
+</header>
+<div id="map"></div>
+<div class="grid">
+  <div class="card"><div class="k">Status</div><div class="v" id="status">{{ data.status|title }}</div></div>
+  <div class="card"><div class="k">Last update</div><div class="v" id="updated">–</div></div>
+  <div class="card"><div class="k">Phone</div><div class="v">{% if data.phone %}<a style="color:var(--y)" href="tel:{{ data.phone }}">{{ data.phone }}</a>{% else %}–{% endif %}</div></div>
+  <div class="card"><div class="k">Blood group</div><div class="v">{{ data.blood_group|default:"–" }}</div></div>
+  <div class="card" style="grid-column:1/-1"><div class="k">Medical notes</div><div class="v">{{ data.medical_notes|default:"–" }}</div></div>
+</div>
+<a class="btn" id="nav" target="_blank" href="#">Navigate to location</a>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  const url = "/api/track/{{ token }}/";
+  const map = L.map("map").setView([20.59, 78.96], 4);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+  let marker, line, first = true;
+  async function refresh() {
+    try {
+      const d = await (await fetch(url)).json();
+      const active = d.status === "active";
+      document.getElementById("dot").className = "dot" + (active ? "" : " off");
+      document.getElementById("title").textContent = active ? "EMERGENCY – " + d.name : d.name + " is safe";
+      document.getElementById("status").textContent = d.status[0].toUpperCase() + d.status.slice(1);
+      document.getElementById("updated").textContent = new Date(d.updated_at).toLocaleString();
+      if (d.latitude != null) {
+        const ll = [d.latitude, d.longitude];
+        marker ? marker.setLatLng(ll) : (marker = L.marker(ll).addTo(map));
+        if (line) map.removeLayer(line);
+        if (d.trail.length > 1) line = L.polyline(d.trail, { color: "#ffd60a" }).addTo(map);
+        if (first) { map.setView(ll, 17); first = false; }
+        document.getElementById("nav").href = `https://www.google.com/maps/dir/?api=1&destination=${ll[0]},${ll[1]}`;
+      }
+    } catch (e) {}
+  }
+  refresh();
+  setInterval(refresh, 5000);
+</script>
+</body>
+</html>

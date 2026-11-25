@@ -1,0 +1,268 @@
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+
+import { api, onConnectionChange } from './api';
+import { watchPosition } from './location';
+import { startMotion } from './motion';
+import { sendSOS } from './sos';
+import { buzz, say } from './speech';
+import { useApp } from './store';
+import { C } from './theme';
+
+const SafetyContext = createContext(null);
+
+let quietUntil = 0;
+export const quietDeviceVision = (ms = 30000) => {
+  quietUntil = Date.now() + ms;
+};
+
+const DEVICE_ANNOUNCE = {
+  obstacle: (e) => [e.message, buzz.warning],
+  fall: () => ['Your glasses detected a fall. They will send an alert unless you press a button on the glasses.', buzz.error],
+  sos: (e) => [e.message, buzz.error],
+  detection: (e) => [e.message, buzz.tap],
+  ocr: (e) => [e.message, buzz.tap],
+  battery: (e) => [e.message, buzz.warning],
+};
+
+export function SafetyProvider({ children }) {
+  const { settings } = useApp();
+  const [countdown, setCountdown] = useState(null);
+  const [activeSOS, setActiveSOS] = useState(null);
+  const [position, setPosition] = useState(null);
+  const [lastResult, setLastResult] = useState(null);
+  const [server, setServer] = useState({ online: null, vision: null, detail: '' });
+  const [sensors, setSensors] = useState(null);
+  const listeners = useRef(new Set());
+  const timer = useRef(null);
+  const lastEventId = useRef(null);
+  const lastPost = useRef(0);
+  const sosRef = useRef(null);
+  const s = settings;
+
+  useEffect(() => {
+    sosRef.current = activeSOS;
+  }, [activeSOS]);
+
+  const refreshSOS = useCallback(() => api.get('/sos/active/').then(setActiveSOS).catch(() => {}), []);
+
+  const checkServer = useCallback(async () => {
+    try {
+      const h = await api.get('/health/', { timeout: 6000, retries: 0 });
+      setServer({ online: true, vision: h.vision, detail: '' });
+      return true;
+    } catch (e) {
+      setServer((prev) => ({ ...prev, online: false, detail: e.message }));
+      return false;
+    }
+  }, []);
+
+  useEffect(
+    () =>
+      onConnectionChange((ok, detail) =>
+        setServer((prev) => (prev.online === ok ? prev : { ...prev, online: ok, detail: detail || '' })),
+      ),
+    [],
+  );
+
+  useEffect(() => {
+    if (!s.token || !s.serverUrl) return undefined;
+    checkServer();
+    const id = setInterval(checkServer, 15000);
+    return () => clearInterval(id);
+  }, [s.token, s.serverUrl, checkServer]);
+
+  const fire = useCallback(
+    async (trigger) => {
+      say('Sending emergency alert now.', { force: true });
+      const res = await sendSOS({ trigger, name: s.user?.profile?.full_name || s.user?.username });
+      setLastResult(res);
+      if (res.alert) setActiveSOS(res.alert);
+      say(
+        res.error
+          ? 'Server not reachable. Emergency message prepared for your contacts.'
+          : `Emergency alert sent to ${res.contacts} contacts.`,
+        { force: true },
+      );
+      buzz.error();
+      return res;
+    },
+    [s.user],
+  );
+
+  const stopTimer = () => {
+    clearInterval(timer.current);
+    timer.current = null;
+  };
+
+  const startCountdown = useCallback(
+    (trigger, reason, seconds) => {
+      if (timer.current || sosRef.current) return;
+      let left = seconds ?? s.sosCountdown;
+      setCountdown({ left, trigger, reason });
+      buzz.error();
+      say(`${reason}. Sending emergency alert in ${left} seconds. Tap anywhere on the screen if you are okay.`, { force: true });
+      timer.current = setInterval(() => {
+        left -= 1;
+        buzz.warning();
+        if (left <= 0) {
+          stopTimer();
+          setCountdown(null);
+          fire(trigger);
+          return;
+        }
+        if (left <= 5) say(String(left), { force: true });
+        setCountdown({ left, trigger, reason });
+      }, 1000);
+    },
+    [s.sosCountdown, fire],
+  );
+
+  const cancelCountdown = useCallback(() => {
+    if (!timer.current) return;
+    stopTimer();
+    setCountdown(null);
+    buzz.success();
+    say('Cancelled. Glad you are okay.', { force: true });
+    api.post('/events/', { kind: 'sos', severity: 'info', source: 'phone', message: 'Alert countdown cancelled by user' }).catch(() => {});
+  }, []);
+
+  const cancelSOS = useCallback(async () => {
+    const alert = sosRef.current;
+    if (!alert) return;
+    try {
+      await api.post(`/sos/${alert.id}/cancel/`);
+    } catch {}
+    setActiveSOS(null);
+    say('Emergency alert cancelled. Your contacts can see you are safe.', { force: true });
+  }, []);
+
+  useEffect(() => () => stopTimer(), []);
+
+  const phoneImu = s.fallDetection && (s.mode === 'phone' || s.phoneImuBackup);
+  const motionOn = !!s.token && (phoneImu || s.shakeSOS);
+  useEffect(() => {
+    if (!motionOn) return undefined;
+    const stop = startMotion({
+      sensitivity: s.fallSensitivity,
+      fall: phoneImu,
+      shake: s.shakeSOS,
+      onSample: (v) => listeners.current.forEach((fn) => fn(v)),
+      onStatus: (acc, gyro) => setSensors({ acc: !!acc, gyro: !!gyro }),
+      onFall: (info) => {
+        api.post('/events/', {
+          kind: 'fall', severity: 'critical', source: 'phone', message: 'Fall detected by phone sensors', data: info,
+        }).catch(() => {});
+        startCountdown('fall', 'Fall detected');
+      },
+      onShake: () => startCountdown('shake', 'Shake detected'),
+    });
+    return stop;
+  }, [motionOn, phoneImu, s.shakeSOS, s.fallSensitivity, startCountdown]);
+
+  useEffect(() => {
+    if (!s.token || !s.trackLocation) return undefined;
+    return watchPosition(
+      (pos) => {
+        setPosition(pos);
+        const now = Date.now();
+        const gap = sosRef.current ? 5000 : 15000;
+        if (now - lastPost.current < gap) return;
+        lastPost.current = now;
+        const { latitude, longitude, accuracy, speed, heading } = pos.coords;
+        api.post('/locations/', { latitude, longitude, accuracy, speed, heading, source: 'phone' }).catch(() => {});
+      },
+      { interval: 5000, distance: 5 },
+    );
+  }, [s.token, s.trackLocation]);
+
+  useEffect(() => {
+    if (!s.token) return undefined;
+    let alive = true;
+    lastEventId.current = null;
+    refreshSOS();
+    const poll = async () => {
+      try {
+        if (lastEventId.current === null) {
+          const latest = await api.get('/events/?limit=1');
+          lastEventId.current = latest?.[0]?.id ?? 0;
+          return;
+        }
+        const events = await api.get(`/events/?since_id=${lastEventId.current}&limit=20`);
+        if (!alive || !events?.length) return;
+        lastEventId.current = events[events.length - 1].id;
+        if (events.some((e) => e.kind === 'sos')) refreshSOS();
+        const device = events.filter((e) => e.source === 'device' || e.source === 'camera');
+        if (s.announceDeviceEvents && device.length) {
+          const e = device.find((x) => x.severity === 'critical') || device[device.length - 1];
+          const handler = DEVICE_ANNOUNCE[e.kind];
+          const quiet = Date.now() < quietUntil && (e.kind === 'detection' || e.kind === 'ocr');
+          if (handler && !quiet) {
+            const [text, haptic] = handler(e);
+            haptic();
+            say(text);
+          }
+        }
+      } catch {}
+    };
+    poll();
+    const id = setInterval(poll, 3000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [s.token, s.announceDeviceEvents, refreshSOS]);
+
+  useEffect(() => {
+    if (s.keepAwake) activateKeepAwakeAsync('guardian').catch(() => {});
+    else deactivateKeepAwake('guardian').catch(() => {});
+  }, [s.keepAwake]);
+
+  const subscribeMotion = useCallback((fn) => {
+    listeners.current.add(fn);
+    return () => listeners.current.delete(fn);
+  }, []);
+
+  const value = useMemo(
+    () => ({
+      countdown, startCountdown, cancelCountdown, activeSOS, refreshSOS, cancelSOS, fire,
+      position, lastResult, motionOn, subscribeMotion, server, checkServer, sensors,
+    }),
+    [countdown, startCountdown, cancelCountdown, activeSOS, refreshSOS, cancelSOS, fire, position, lastResult, motionOn, subscribeMotion, server, checkServer, sensors],
+  );
+
+  return (
+    <SafetyContext.Provider value={value}>
+      {children}
+      <Modal visible={!!countdown} animationType="fade" transparent={false} onRequestClose={cancelCountdown}>
+        <Pressable
+          style={st.modal}
+          onPress={cancelCountdown}
+          accessibilityRole="button"
+          accessibilityLabel={`${countdown?.reason}. Alert in ${countdown?.left} seconds. Tap anywhere to cancel.`}
+        >
+          <Text style={st.reason}>{countdown?.reason}</Text>
+          <Text style={st.count}>{countdown?.left}</Text>
+          <Text style={st.info}>Sending emergency alert</Text>
+          <View style={st.ok}>
+            <Text style={st.okText}>{"I'M OK"}</Text>
+            <Text style={st.okSub}>Tap anywhere to cancel</Text>
+          </View>
+        </Pressable>
+      </Modal>
+    </SafetyContext.Provider>
+  );
+}
+
+export const useSafety = () => useContext(SafetyContext);
+
+const st = StyleSheet.create({
+  modal: { flex: 1, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 16 },
+  reason: { color: '#fff', fontSize: 30, fontWeight: '800', textAlign: 'center' },
+  count: { color: '#fff', fontSize: 140, fontWeight: '900' },
+  info: { color: '#fff', fontSize: 20, fontWeight: '600' },
+  ok: { marginTop: 30, backgroundColor: '#fff', borderRadius: 30, paddingVertical: 28, paddingHorizontal: 40, alignItems: 'center', width: '100%' },
+  okText: { color: C.red, fontSize: 40, fontWeight: '900' },
+  okSub: { color: '#333', fontSize: 16, marginTop: 4 },
+});
