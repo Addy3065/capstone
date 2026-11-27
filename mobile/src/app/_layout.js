@@ -48,7 +48,7 @@ export default function RootLayout() {
               <Stack.Screen name="profile" options={header('Profile')} />
               <Stack.Screen name="diagnostics" options={header('Connection test')} />
               <Stack.Screen name="places" options={header('Saved places')} />
-              <Stack.Screen name="guide" options={header('Walking guide')} />
+              <Stack.Screen name="guide" options={header('Navigation')} />
               <Stack.Screen name="medical" options={header('Medical ID')} />
               <Stack.Screen name="cameras" options={header('Cameras')} />
               <Stack.Screen name="people" options={header('Known people')} />

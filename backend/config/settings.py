@@ -114,6 +114,8 @@ VISION = {
     "DEVICE": os.environ.get("VISION_DEVICE", "cpu"),
     "CONFIDENCE": float(os.environ.get("YOLO_CONF", "0.35")),
     "IMG_SIZE": int(os.environ.get("YOLO_IMGSZ", "640")),
+    "WALK_MODEL": os.environ.get("WALK_MODEL", "yolo26n.pt"),
+    "WALK_IMGSZ": int(os.environ.get("WALK_IMGSZ", "416")),
     "WARMUP": env_bool("VISION_WARMUP", True),
     "KEEP_IMAGES": env_bool("KEEP_IMAGES", True),
 }

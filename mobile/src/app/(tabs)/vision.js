@@ -11,29 +11,29 @@ import { quietDeviceVision, useSafety } from '../../lib/safety';
 import { buzz, say, stopSpeaking } from '../../lib/speech';
 import { useApp } from '../../lib/store';
 import { C } from '../../lib/theme';
-import { FIND_TARGETS, analyze, describeCode, proximityColor } from '../../lib/vision';
+import { analyze, levelColor, proximityColor, walkFrame } from '../../lib/vision';
 
 const MODES = [
-  { value: 'detect', label: 'Describe', icon: 'eye' },
+  { value: 'walk', label: 'Walk', icon: 'walk' },
   { value: 'ocr', label: 'Read', icon: 'text-recognition' },
-  { value: 'find', label: 'Find', icon: 'magnify-scan' },
-  { value: 'scan', label: 'Obstacles', icon: 'radar' },
   { value: 'money', label: 'Money', icon: 'cash' },
   { value: 'color', label: 'Color', icon: 'palette' },
   { value: 'people', label: 'People', icon: 'account-group' },
-  { value: 'qr', label: 'Barcode', icon: 'barcode-scan' },
 ];
 
 const HINTS = {
-  detect: 'Tap the camera to hear what is in front of you',
+  walk: 'Hold the phone at chest height, camera facing forward, then start',
   ocr: 'Hold text 20–40 cm away, then tap',
-  find: 'Choose an object, start, then turn slowly',
-  scan: 'Hold the camera at chest height and start',
   money: 'Hold one note flat, fully in view, in good light',
   color: 'Point at clothing or an object up close',
   people: 'Point at faces. Add known people in Settings',
-  qr: 'Move a barcode or QR code slowly in front of the phone',
 };
+
+// How often an unchanged instruction is repeated while walking.
+const REPEAT_MS = { stop: 3000, caution: 6000, clear: 15000 };
+const LEVEL_LABEL = { stop: 'Stop', caution: 'Caution', clear: 'Clear' };
+
+const pickMode = (task) => (task === 'detect' || task === 'scan' || task === 'find' ? 'walk' : MODES.some((m) => m.value === task) ? task : 'walk');
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -46,10 +46,9 @@ export default function Vision() {
   const cam = useRef(null);
   const busyRef = useRef(false);
   const loopRef = useRef(false);
-  const memory = useRef({ key: '', misses: 0, lastSpoken: 0 });
-  const lastCode = useRef({ data: '', at: 0 });
+  const memory = useRef({ key: '', lastSpoken: 0 });
   const handled = useRef('');
-  const [mode, setMode] = useState(params.task || 'detect');
+  const [mode, setMode] = useState(pickMode(params.task));
   const [modeParam, setModeParam] = useState(params.task);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -61,19 +60,18 @@ export default function Vision() {
   const [device, setDevice] = useState(null);
   const [cameras, setCameras] = useState([]);
   const [tick, setTick] = useState(0);
-  const [found, setFound] = useState(null);
-  const [code, setCode] = useState(null);
+  const [walk, setWalk] = useState(null);
+  const [pictureSize, setPictureSize] = useState(undefined);
 
   if (params.task !== modeParam) {
     setModeParam(params.task);
-    if (params.task) setMode(params.task);
+    if (params.task) setMode(pickMode(params.task));
   }
 
-  const continuous = mode === 'find' || mode === 'scan';
+  const continuous = mode === 'walk';
   const wifi = cameras.find((c) => `cam:${c.id}` === settings.cameraSource);
   const glassesOk = settings.mode === 'device' && device?.is_online;
-  const source = mode === 'qr' ? 'phone' : wifi ? 'wifi' : settings.cameraSource === 'glasses' && glassesOk && !continuous ? 'glasses' : 'phone';
-  const target = settings.findTarget;
+  const source = continuous ? 'phone' : wifi ? 'wifi' : settings.cameraSource === 'glasses' && glassesOk ? 'glasses' : 'phone';
   const canCapture = source !== 'phone' || ready;
 
   const stopLoop = useCallback((announce) => {
@@ -168,78 +166,81 @@ export default function Vision() {
     [canCapture, grab],
   );
 
-  const handleScan = (res) => {
-    const near = res.detections?.[0];
-    const key = near ? `${near.label}-${near.proximity}-${near.clock}` : 'none';
-    if (res.hazard) {
-      buzz.error();
-      say(res.speak);
-    } else if (key !== memory.current.key) {
-      if (near?.proximity === 'near') buzz.warning();
-      say(near ? res.speak.split('.')[0] : 'Path looks clear');
+  const onCameraReady = async () => {
+    setReady(true);
+    if (pictureSize !== undefined) return;
+    // Live guidance only needs a small frame; capturing one is much faster than a full photo.
+    try {
+      const sizes = (await cam.current?.getAvailablePictureSizesAsync()) || [];
+      const dims = sizes
+        .map((v) => ({ v, n: v.split('x').map(Number) }))
+        .filter(({ n }) => n.length === 2 && Math.max(...n) >= 640)
+        .sort((a, b) => a.n[0] * a.n[1] - b.n[0] * b.n[1]);
+      setPictureSize(dims[0]?.v ?? null);
+    } catch {
+      setPictureSize(null);
     }
-    memory.current.key = key;
   };
 
-  const handleFind = (res) => {
-    const hits = (res.detections || []).filter((o) => o.label === target);
+  const walkShot = async () => {
+    if (!cam.current) throw new Error('Camera is not ready yet.');
+    const pic = await cam.current.takePictureAsync({ quality: 0.5, shutterSound: false });
+    return pic.uri;
+  };
+
+  const handleWalk = (res) => {
     const m = memory.current;
-    if (!hits.length) {
-      setFound(null);
-      m.misses += 1;
-      if (m.misses % 3 === 0) say(`No ${target} yet. Turn slowly.`);
-      return;
+    const now = Date.now();
+    const changed = res.key !== m.key;
+    if (changed || now - m.lastSpoken > REPEAT_MS[res.level]) {
+      if (res.level === 'stop') buzz.error();
+      else if (res.level === 'caution' && changed) buzz.warning();
+      // A new stop always cuts in; other updates wait for the current sentence unless something changed.
+      say(res.level === 'clear' && !changed ? 'Clear' : res.speak, { interrupt: changed || res.level === 'stop' });
+      m.lastSpoken = now;
     }
-    const o = hits[0];
-    setFound(o);
-    m.misses = 0;
-    const dist = o.distance_m ? `${o.distance_m.toFixed(1)} meters` : o.proximity;
-    const key = `${o.clock}-${o.proximity}`;
-    if (o.proximity === 'very close') buzz.success();
-    else buzz.medium();
-    if (key !== m.key || Date.now() - m.lastSpoken > 6000) {
-      say(o.proximity === 'very close' && o.side === 'ahead' ? `${target} right in front of you, ${dist}` : `${target} at ${o.clock}, ${dist}`);
-      m.lastSpoken = Date.now();
-    }
-    m.key = key;
+    m.key = res.key;
   };
 
+  // Frames flow continuously: the next one is captured while the previous one is being analysed.
   const loop = async () => {
+    let inFlight = null;
     while (loopRef.current) {
       try {
-        const res = await grab('detect');
+        const uri = await walkShot();
+        if (inFlight) await inFlight;
         if (!loopRef.current) break;
-        setResult(res);
-        setError(null);
-        if (mode === 'find') handleFind(res);
-        else handleScan(res);
+        inFlight = walkFrame(uri)
+          .then((res) => {
+            if (!loopRef.current) return;
+            setWalk(res);
+            setError(null);
+            handleWalk(res);
+          })
+          .catch(async (e) => {
+            setError(e.message);
+            if (loopRef.current && Date.now() - memory.current.lastSpoken > 6000) {
+              say('Connection slow. Walk carefully.', { interrupt: false });
+              memory.current.lastSpoken = Date.now();
+            }
+            await wait(1500);
+          });
       } catch (e) {
         setError(e.message);
-        await wait(2000);
+        await wait(1000);
       }
-      await wait(Math.max(400, settings.scanInterval * (mode === 'find' ? 500 : 1000)));
     }
   };
 
   const startLoop = () => {
     if (!canCapture) return;
     loopRef.current = true;
-    memory.current = { key: '', misses: 0, lastSpoken: 0 };
-    setFound(null);
+    memory.current = { key: '', lastSpoken: 0 };
+    setWalk(null);
     setLooping(true);
     activateKeepAwakeAsync('vision').catch(() => {});
-    say(mode === 'find' ? `Looking for ${target}. Turn slowly.` : 'Obstacle scanning started.');
-    setTimeout(loop, 1200);
-  };
-
-  const onBarcode = async ({ data, type }) => {
-    const now = Date.now();
-    if (!data || (data === lastCode.current.data && now - lastCode.current.at < 6000)) return;
-    lastCode.current = { data, at: now };
-    buzz.success();
-    const info = await describeCode(data, type);
-    setCode(info);
-    say(info.speak);
+    say('Walking guidance on. Hold the phone at chest height.');
+    setTimeout(loop, 800);
   };
 
   const actions = useRef({});
@@ -249,10 +250,10 @@ export default function Vision() {
 
   useEffect(() => {
     const key = `${params.task}-${params.t}`;
-    const task = params.task || 'detect';
-    if (!params.auto || !focused || handled.current === key || !canCapture || task === 'qr') return undefined;
+    const task = pickMode(params.task);
+    if (!params.auto || !focused || handled.current === key || !canCapture) return undefined;
     handled.current = key;
-    const t = setTimeout(() => (task === 'find' || task === 'scan' ? actions.current.startLoop() : actions.current.capture(task)), 500);
+    const t = setTimeout(() => (task === 'walk' ? actions.current.startLoop() : actions.current.capture(task)), 500);
     return () => clearTimeout(t);
   }, [params.auto, params.task, params.t, focused, canCapture]);
 
@@ -265,36 +266,32 @@ export default function Vision() {
     stopLoop();
     setMode(m);
     setResult(null);
-    setFound(null);
+    setWalk(null);
     setError(null);
-    setCode(null);
     say(MODES.find((x) => x.value === m).label);
   };
 
   const onPress = () => {
-    if (mode === 'qr') return say(HINTS.qr);
-    if (continuous) return looping ? stopLoop('Stopped') : startLoop();
+    if (continuous) return looping ? stopLoop('Walking guidance off') : startLoop();
     return capture(mode);
   };
 
   const sources = [{ value: 'phone', label: 'Phone', icon: 'cellphone' }];
   if (settings.mode === 'device' && device) sources.push({ value: 'glasses', label: glassesOk ? 'Glasses' : 'Glasses (off)', icon: 'glasses' });
   cameras.forEach((c) => sources.push({ value: `cam:${c.id}`, label: c.name, icon: 'cctv' }));
-  const sourceValue = mode === 'qr' ? 'phone' : source === 'wifi' ? settings.cameraSource : source;
+  const sourceValue = source === 'wifi' ? settings.cameraSource : source;
 
   const granted = permission?.granted;
-  const mainLabel = mode === 'qr'
-    ? 'Scanning for codes…'
-    : continuous
-      ? looping ? 'Stop' : mode === 'find' ? `Start finding ${target}` : 'Start scanning'
-      : busy ? 'Working…' : MODES.find((m) => m.value === mode).label;
+  const mainLabel = continuous
+    ? looping ? 'Stop guidance' : 'Start walking guidance'
+    : busy ? 'Working…' : MODES.find((m) => m.value === mode).label;
 
   return (
     <Screen title="Vision" subtitle={HINTS[mode]} right={busy ? <ActivityIndicator color={C.y} /> : null}>
       {server.online === false && <Banner title="Server offline" text="Vision needs the server. Open Settings → Run connection test." />}
       <Chips options={MODES} value={mode} onChange={changeMode} />
 
-      {mode !== 'qr' && (
+      {!continuous && (
         <View style={{ gap: 6 }}>
           <Text style={T.mut}>Camera</Text>
           <Chips
@@ -311,19 +308,15 @@ export default function Vision() {
         </View>
       )}
 
-      {mode === 'find' && (
-        <Chips scroll value={target} onChange={(v) => { stopLoop(); update({ findTarget: v }); say(v); }} options={FIND_TARGETS.map(([label, icon]) => ({ value: label, label, icon }))} />
-      )}
-
       {source === 'phone' && !granted && (
         <Card title="Camera permission" icon="camera">
-          <Text style={T.body}>Allow camera access so the app can describe your surroundings and read text.</Text>
+          <Text style={T.body}>Allow camera access so the app can guide you while walking and read text.</Text>
           <Button label="Allow camera" icon="camera" onPress={requestPermission} />
         </Card>
       )}
 
       {source === 'phone' && granted && (
-        <Pressable style={[st.camWrap, looping && { borderColor: C.blue }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`Phone camera. ${mainLabel}`}>
+        <Pressable style={[st.camWrap, looping && { borderColor: levelColor(walk?.level) }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`Phone camera. ${mainLabel}`}>
           {focused && (
             <CameraView
               ref={cam}
@@ -331,12 +324,11 @@ export default function Vision() {
               facing="back"
               enableTorch={torch}
               animateShutter={false}
-              onCameraReady={() => setReady(true)}
-              barcodeScannerSettings={mode === 'qr' ? { barcodeTypes: ['qr', 'ean13', 'ean8', 'upc_a', 'upc_e', 'code128', 'code39'] } : undefined}
-              onBarcodeScanned={mode === 'qr' ? onBarcode : undefined}
+              pictureSize={continuous && pictureSize ? pictureSize : undefined}
+              onCameraReady={onCameraReady}
             />
           )}
-          <CamOverlay busy={busy} looping={looping} mode={mode} torch={torch} onTorch={() => setTorch((t) => !t)} found={looping ? found : null} />
+          <CamOverlay busy={busy} looping={looping} walk={looping ? walk : null} torch={torch} onTorch={() => setTorch((t) => !t)} />
           {!ready && focused && <ActivityIndicator style={StyleSheet.absoluteFill} color={C.y} />}
         </Pressable>
       )}
@@ -344,7 +336,7 @@ export default function Vision() {
       {source === 'wifi' && (
         <Pressable style={[st.camWrap, looping && { borderColor: C.blue }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`${wifi.name}. ${mainLabel}`}>
           {focused && <Image source={{ uri: `${wifi.snapshot_url}?t=${tick}` }} style={StyleSheet.absoluteFill} resizeMode="cover" fadeDuration={0} />}
-          <CamOverlay busy={busy} looping={looping} mode={mode} label={wifi.name} found={looping ? found : null} />
+          <CamOverlay busy={busy} label={wifi.name} />
         </Pressable>
       )}
 
@@ -357,35 +349,20 @@ export default function Vision() {
       <Button
         big
         label={mainLabel}
-        icon={mode === 'qr' ? 'barcode-scan' : continuous ? (looping ? 'stop-circle' : 'play-circle') : MODES.find((m) => m.value === mode).icon}
+        icon={continuous ? (looping ? 'stop-circle' : 'play-circle') : MODES.find((m) => m.value === mode).icon}
         color={looping ? C.red : C.y}
         textColor={looping ? '#fff' : '#000'}
         onPress={onPress}
         disabled={(busy && !continuous) || !canCapture || (source === 'phone' && !granted)}
       />
 
-      {mode === 'find' && looping && (
-        <Card style={{ borderColor: found ? C.green : C.border }}>
-          <Row icon={found ? 'target' : 'magnify'} color={found ? C.green : C.mut} label={found ? `${target} at ${found.clock}` : `Searching for ${target}…`}
-            sub={found ? `${found.side} · ${found.proximity}` : 'Turn slowly in a circle'} value={found?.distance_m ? `${found.distance_m.toFixed(1)} m` : undefined} />
-        </Card>
-      )}
-
-      {mode === 'qr' && code && (
-        <Card title={code.title} icon={code.icon} color={C.green}>
-          <Text style={[T.body, { fontSize: 18 }]} selectable>{code.speak}</Text>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <Button style={{ flex: 1 }} label="Speak" icon="volume-high" onPress={() => say(code.speak, { force: true })} />
-            <Button style={{ flex: 1 }} label="Copy" icon="content-copy" variant="ghost" onPress={() => Clipboard.setStringAsync(code.data).then(() => say('Copied'))} />
-          </View>
-        </Card>
-      )}
+      {continuous && walk && <WalkCard walk={walk} />}
 
       {error && <Banner title="Something went wrong" text={error} />}
 
-      {result && mode !== 'qr' && !(mode === 'find' && looping) ? (
+      {result && !continuous ? (
         <ResultView result={result} onClear={() => setResult(null)} />
-      ) : !looping && !code ? (
+      ) : !looping && !walk ? (
         <Empty icon={MODES.find((m) => m.value === mode).icon} text={HINTS[mode]} />
       ) : null}
 
@@ -396,14 +373,15 @@ export default function Vision() {
   );
 }
 
-function CamOverlay({ busy, looping, mode, torch, onTorch, found, label }) {
+function CamOverlay({ busy, looping, walk, torch, onTorch, label }) {
+  const color = levelColor(walk?.level);
   return (
     <>
       <View style={st.camTop}>
         {(busy || looping || label) && (
-          <View style={st.camBadge}>
-            <Icon name={looping ? 'radar' : busy ? 'progress-clock' : 'cctv'} size={16} color="#000" />
-            <Text style={{ color: '#000', fontWeight: '800' }}>{looping ? (mode === 'find' ? 'FINDING' : 'SCANNING') : busy ? 'ANALYZING' : label}</Text>
+          <View style={[st.camBadge, looping && walk && { backgroundColor: color }]}>
+            <Icon name={looping ? 'walk' : busy ? 'progress-clock' : 'cctv'} size={16} color="#000" />
+            <Text style={{ color: '#000', fontWeight: '700' }}>{looping ? (walk ? LEVEL_LABEL[walk.level].toUpperCase() : 'STARTING') : busy ? 'ANALYZING' : label}</Text>
           </View>
         )}
         <View style={{ flex: 1 }} />
@@ -413,10 +391,33 @@ function CamOverlay({ busy, looping, mode, torch, onTorch, found, label }) {
           </Pressable>
         )}
       </View>
-      {found && (
-        <View style={[st.findBox, { left: `${found.box[0] * 100}%`, top: `${found.box[1] * 100}%`, width: `${(found.box[2] - found.box[0]) * 100}%`, height: `${(found.box[3] - found.box[1]) * 100}%` }]} />
+      {walk?.objects?.filter((o) => o.in_path).map((o, i) => (
+        <View key={i} style={[st.box, { borderColor: proximityColor(o.proximity), left: `${o.box[0] * 100}%`, top: `${o.box[1] * 100}%`, width: `${(o.box[2] - o.box[0]) * 100}%`, height: `${(o.box[3] - o.box[1]) * 100}%` }]} />
+      ))}
+      {walk?.tactile && (
+        <View style={[st.box, { borderColor: C.y, borderStyle: 'dashed', left: `${walk.tactile.box[0] * 100}%`, top: `${walk.tactile.box[1] * 100}%`, width: `${(walk.tactile.box[2] - walk.tactile.box[0]) * 100}%`, height: `${(walk.tactile.box[3] - walk.tactile.box[1]) * 100}%` }]} />
       )}
     </>
+  );
+}
+
+function WalkCard({ walk }) {
+  const color = levelColor(walk.level);
+  const path = (walk.objects || []).filter((o) => o.in_path).slice(0, 3);
+  return (
+    <Card style={{ borderColor: color }}>
+      <View accessible accessibilityLiveRegion="polite" accessibilityLabel={walk.speak} style={{ gap: 4 }}>
+        <Text style={[st.level, { color }]}>{LEVEL_LABEL[walk.level]}</Text>
+        <Text style={[T.body, { fontSize: 19, lineHeight: 26 }]}>{walk.speak}</Text>
+      </View>
+      {path.map((o, i) => (
+        <Row key={i} icon="alert-circle-outline" color={proximityColor(o.proximity)} label={o.label} sub={o.side} value={`${o.distance_m.toFixed(1)} m`} />
+      ))}
+      {walk.tactile ? (
+        <Row icon="dots-grid" color={C.y} label={walk.tactile.kind === 'warning' ? 'Warning blocks (dots)' : 'Guide blocks (lines)'} sub="Braille blocks" />
+      ) : null}
+      <Text style={T.mut}>Server {walk.latency_ms} ms</Text>
+    </Card>
   );
 }
 
@@ -479,7 +480,7 @@ const st = StyleSheet.create({
   camTop: { position: 'absolute', top: 12, left: 12, right: 12, flexDirection: 'row', alignItems: 'center' },
   camBadge: { backgroundColor: C.y, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 6, flexDirection: 'row', gap: 6, alignItems: 'center', maxWidth: '75%' },
   torch: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#000a', alignItems: 'center', justifyContent: 'center' },
-  findBox: { position: 'absolute', borderWidth: 3, borderColor: '#BF5AF2', borderRadius: 8 },
+  level: { fontSize: 28, fontWeight: '700' },
   box: { position: 'absolute', borderWidth: 2, borderRadius: 4 },
   boxLabel: { color: '#000', fontSize: 11, fontWeight: '800', paddingHorizontal: 4, alignSelf: 'flex-start' },
   textBox: { backgroundColor: C.card2, borderRadius: 12, padding: 14 },

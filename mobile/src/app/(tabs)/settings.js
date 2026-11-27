@@ -80,7 +80,7 @@ export default function Settings() {
           options={[0.75, 1, 1.25, 1.5].map((v) => ({ value: v, label: `${v}x` }))}
         />
         <Button label="Test voice" icon="volume-high" variant="outline" onPress={() => say('This is how I will speak to you.', { force: true })} />
-        <Text style={T.mut}>Tap the yellow microphone on any screen and say a command, for example “read text”, “find my phone”, “guide me home” or “what time is it”.</Text>
+        <Text style={T.mut}>Tap the yellow microphone on any screen and say a command, for example “walk”, “read text”, “guide me home” or “what time is it”.</Text>
       </Card>
 
       <Card title="Safety" icon="shield-check">
@@ -95,8 +95,6 @@ export default function Settings() {
       </Card>
 
       <Card title="Vision" icon="eye">
-        <Text style={T.mut}>Obstacle scan interval</Text>
-        <Chips value={s.scanInterval} onChange={(v) => update({ scanInterval: v })} options={[1, 2, 3, 5].map((v) => ({ value: v, label: `${v}s` }))} />
         <Toggle label="Announce glasses events" sub="Speak obstacle, fall and vision results from the glasses" value={s.announceDeviceEvents} onChange={(v) => update({ announceDeviceEvents: v })} />
       </Card>
 

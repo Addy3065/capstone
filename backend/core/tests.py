@@ -197,3 +197,36 @@ class RealFaceTests(TestCase):
         from .vision import engine
         img = Image.new("RGB", (320, 240), "white")
         json.dumps(engine.run("people", img, known=[]))
+
+
+WALK_STOP = {"level": "stop", "summary": "Stop. Person right in front. Step left.", "key": "stop|person|left",
+             "hazard": True, "objects": [], "tactile": None, "width": 64, "height": 48, "latency_ms": 5}
+
+
+class WalkTests(TestCase):
+    def setUp(self):
+        self.c = APIClient()
+        r = self.c.post("/api/auth/register/", {"username": "ravi", "password": "secret12"}, format="json")
+        self.c.credentials(HTTP_AUTHORIZATION=f"Token {r.data['token']}")
+
+    @patch("core.walk.walker.guide", return_value=WALK_STOP)
+    def test_walk_frame(self, _):
+        b64 = base64.b64encode(jpeg().read()).decode()
+        r = self.c.post("/api/vision/walk/", {"image_b64": b64}, format="json")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["level"], "stop")
+        self.assertIn("Step left", r.data["speak"])
+        # Repeated identical frames are not stored again.
+        self.c.post("/api/vision/walk/", {"image_b64": b64}, format="json")
+        self.assertEqual(self.c.get("/api/vision/history/?task=walk").data.__len__(), 1)
+
+    def test_tactile_cv(self):
+        import cv2
+        import numpy as np
+        from .walk import TactileDetector
+        a = np.full((640, 480, 3), 120, np.uint8)
+        a[330:, 120:360] = (225, 190, 20)
+        for j in range(130, 360, 26):
+            cv2.rectangle(a, (j, 330), (j + 10, 640), (150, 120, 0), -1)
+        self.assertEqual(TactileDetector._detect_cv(Image.fromarray(a))["kind"], "guide")
+        self.assertIsNone(TactileDetector._detect_cv(Image.new("RGB", (480, 640), "gray")))

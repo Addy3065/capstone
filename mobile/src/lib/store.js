@@ -23,10 +23,8 @@ export const DEFAULTS = {
   sosCountdown: 10,
   obstacleCm: 100,
   trackLocation: true,
-  scanInterval: 2,
   announceDeviceEvents: true,
   keepAwake: false,
-  findTarget: 'bottle',
   cameraSource: 'phone',
 };
 

@@ -1,4 +1,5 @@
 import logging
+import time
 from datetime import timedelta
 
 import requests
@@ -108,6 +109,30 @@ def known_faces(user):
     if user is None or not user.is_authenticated:
         return []
     return [(p.name, p.embeddings) for p in user.known_people.all() if p.embeddings]
+
+
+_walk_last = {}
+
+
+def run_walk(user, upload, source="phone", device=None):
+    """One live walking-guidance frame. Kept light: the image is not stored, and only changes
+    to a caution/stop state are saved to history (at most every 10 s per user)."""
+    from .walk import walker
+    out = walker.guide(load_image(upload, max_side=640))
+    if user is not None and out["level"] != "clear":
+        now = time.monotonic()
+        last_key, last_at = _walk_last.get(user.pk, ("", 0))
+        if out["key"] != last_key and now - last_at > 10:
+            _walk_last[user.pk] = (out["key"], now)
+            VisionResult.objects.create(
+                user=user, device=device, source=source, task="walk", detections=out["objects"],
+                summary=out["summary"][:500], hazard=out["hazard"], latency_ms=out["latency_ms"],
+                width=out["width"], height=out["height"],
+            )
+            if out["hazard"]:
+                record_event(user, Event.Kind.DETECTION, out["summary"], Event.Severity.WARNING, source=source,
+                             device=device, data={"task": "walk"})
+    return out
 
 
 def run_vision(user, upload, task, source="phone", device=None, camera=None):

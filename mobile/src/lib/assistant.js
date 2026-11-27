@@ -28,7 +28,6 @@ export function useAssistant() {
           say(HELP);
           break;
         case 'vision':
-          if (cmd.target) update({ findTarget: cmd.target });
           router.push(`/vision?task=${cmd.task}&auto=1&t=${Date.now()}`);
           break;
         case 'guide': {

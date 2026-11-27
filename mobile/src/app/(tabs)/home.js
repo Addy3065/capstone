@@ -46,7 +46,7 @@ export default function Home() {
       load();
       if (!greeted) {
         greeted = true;
-        say('Vision Assist is ready. Describe surroundings is the first button.');
+        say('Vision Assist is ready. Walk is the first button. It guides you live on the footpath.');
       } else sayUI('Home');
       const id = setInterval(load, 10000);
       return () => clearInterval(id);
@@ -112,10 +112,10 @@ export default function Home() {
         <Banner icon="progress-download" color={C.orange} title="AI is warming up" text="The first scan can take up to a minute." />
       )}
 
-      <BigAction primary icon="eye" label="Describe surroundings" sub="What is in front of you, and how far" hint="Opens the camera and speaks what it sees" onPress={() => vision('detect')} />
+      <BigAction primary icon="walk" label="Walk" sub="Live guidance: safe to go, obstacles, braille blocks" hint="Opens the camera and guides you continuously until you stop it" onPress={() => vision('walk')} />
       <BigAction icon="text-recognition" label="Read text" sub="Signs, labels, letters" hint="Point the camera at text, then wait" onPress={() => vision('ocr')} />
       <BigAction icon="map-marker-radius" label={locating ? 'Finding location' : 'Where am I'} sub="Speaks your street and area" busy={locating} onPress={whereAmI} />
-      <BigAction icon="microphone" label={listening ? 'Listening' : 'Voice command'} sub="Say describe, read, or where am I" busy={listening} onPress={voice} />
+      <BigAction icon="microphone" label={listening ? 'Listening' : 'Voice command'} sub="Say walk, read, or where am I" busy={listening} onPress={voice} />
 
       {where && (
         <Card>
@@ -136,11 +136,10 @@ export default function Home() {
       <SectionTitle>More</SectionTitle>
       <Card style={{ gap: 0, paddingVertical: 4 }}>
         {[
-          ['magnify-scan', 'Find an object', () => go(`/vision?task=find&t=${Date.now()}`)],
           ['cash', 'Identify money', () => vision('money')],
           ['palette', 'Colour', () => vision('color')],
           ['account-group', "Who's here", () => vision('people')],
-          ['navigation-variant', 'Walking guide', () => go('/places')],
+          ['navigation-variant', 'Navigate to a place', () => go('/places')],
           ['medical-bag', 'Medical ID', () => go('/medical')],
           ['history', 'History', () => go('/history')],
         ].map(([icon, label, onPress], i) => (

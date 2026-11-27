@@ -22,6 +22,7 @@ from .cameras import CameraError, fetch_snapshot
 from .models import Device, DeviceCommand, Event, KnownPerson, Profile, SOSAlert, VisionResult, WifiCamera
 from .services import (
     camera_vision, care_payload, device_settings, ingest_telemetry, pending_commands, record_event, run_vision,
+    run_walk,
     sos_message, trigger_sos,
 )
 from .vision import VisionUnavailable, engine
@@ -182,6 +183,17 @@ class VisionView(APIView):
         if task not in VisionResult.Task.values:
             return Response({"detail": "Unknown task."}, status=404)
         camera_id = request.data.get("camera_id")
+        if task == "walk" and camera_id:
+            return Response({"detail": "Walking guidance uses the phone or glasses camera."}, status=400)
+        if task == "walk":
+            image = image_from_request(request)
+            if not image:
+                return Response({"detail": "Send an image as 'image' file or 'image_b64' text."}, status=400)
+            try:
+                out = run_walk(request.user, image, source=request.data.get("source", "phone"))
+            except OSError:
+                return Response({"detail": "The image could not be read. Try again."}, status=400)
+            return Response({"task": "walk", "speak": out["summary"], **out})
         try:
             if camera_id:
                 camera = get_object_or_404(WifiCamera, pk=camera_id, user=request.user)
@@ -431,8 +443,12 @@ class DeviceFrameView(DeviceAPIView):
         image = request.FILES.get("image")
         task = request.data.get("task", "detect")
         if not image or task not in VisionResult.Task.values:
-            return Response({"detail": "Send 'image' and task=detect|ocr|scene."}, status=400)
+            return Response({"detail": "Send 'image' and task=walk|detect|ocr|scene."}, status=400)
         user = self.device.owner
+        if task == "walk":
+            out = run_walk(user, image, source="device", device=self.device)
+            return Response({"speak": out["summary"], "level": out["level"], "key": out["key"], "hazard": out["hazard"],
+                             "objects": out["objects"], "tactile": out["tactile"], "latency_ms": out["latency_ms"]})
         try:
             result, out = run_vision(user, image, task, source="device", device=self.device)
         except VisionUnavailable as exc:

@@ -30,3 +30,6 @@ google-services.json
 .agent-orch/shots/
 backend/staticfiles/
 backend/models/
+backend/yolo26n.pt
+backend/training/data/
+backend/training/runs/

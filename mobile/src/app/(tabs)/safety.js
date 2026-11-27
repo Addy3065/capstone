@@ -83,7 +83,7 @@ export default function Safety() {
 
       <View style={{ flexDirection: 'row', gap: 12 }}>
         <Tile label="Medical ID" sub="For responders" icon="medical-bag" color={C.red} onPress={() => router.push('/medical')} />
-        <Tile label="Places" sub="Walking guide" icon="navigation-variant" color={C.orange} onPress={() => router.push('/places')} />
+        <Tile label="Places" sub="Navigation" icon="navigation-variant" color={C.orange} onPress={() => router.push('/places')} />
       </View>
 
       {safety.lastResult && !safety.lastResult.smsOpened && (

@@ -18,4 +18,10 @@ class CoreConfig(AppConfig):
         runserver = "runserver" in sys.argv and (os.environ.get("RUN_MAIN") == "true" or "--noreload" in sys.argv)
         if settings.VISION["WARMUP"] and (runserver or "gunicorn" in sys.argv[0] or "waitress" in sys.argv[0]):
             from .vision import engine
-            threading.Thread(target=engine.warmup, daemon=True).start()
+            from .walk import walker
+
+            def warm():
+                walker.warmup()
+                engine.warmup()
+
+            threading.Thread(target=warm, daemon=True).start()

@@ -220,6 +220,7 @@ class Event(TimeStamped):
 class VisionResult(TimeStamped):
     class Task(models.TextChoices):
         DETECT = "detect", "Object detection"
+        WALK = "walk", "Walking guidance"
         OCR = "ocr", "Text recognition"
         SCENE = "scene", "Detect + read"
         MONEY = "money", "Currency note"

@@ -76,7 +76,7 @@ export default function People() {
 
   return (
     <Screen padTop={false}>
-      <Text style={T.mut}>Save family and friends. In Describe and People modes the app says their name, like “Ravi at 12 o’clock, 2 meters”.</Text>
+      <Text style={T.mut}>Save family and friends. In People mode the app says their name, like “Ravi at 12 o’clock, 2 meters”.</Text>
 
       {people.length ? people.map((p) => (
         <View key={p.id} style={st.person}>

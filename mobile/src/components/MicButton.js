@@ -44,7 +44,7 @@ export default function MicButton({ bottom = 84 }) {
         style={({ pressed }) => [st.fab, { bottom: bottom + insets.bottom }, pressed && { transform: [{ scale: 0.94 }] }]}
         accessibilityRole="button"
         accessibilityLabel="Voice command"
-        accessibilityHint="Say a command such as describe, read text, find my phone, or where am I"
+        accessibilityHint="Say a command such as walk, read text, money, or where am I"
       >
         <Icon name="microphone" size={30} color="#000" />
       </Pressable>
@@ -54,7 +54,7 @@ export default function MicButton({ bottom = 84 }) {
             <View style={st.micBig}><Icon name="microphone" size={56} color="#000" /></View>
           </Pulse>
           <Text style={st.title}>Listening…</Text>
-          <Text style={st.heard}>{heard || 'Say "describe", "read text", "find my phone", "where am I"…'}</Text>
+          <Text style={st.heard}>{heard || 'Say "walk", "read text", "money", "where am I"…'}</Text>
           <Text style={st.hint}>Tap anywhere to cancel</Text>
         </Pressable>
       </Modal>
