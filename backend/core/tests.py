@@ -230,3 +230,27 @@ class WalkTests(TestCase):
             cv2.rectangle(a, (j, 330), (j + 10, 640), (150, 120, 0), -1)
         self.assertEqual(TactileDetector._detect_cv(Image.fromarray(a))["kind"], "guide")
         self.assertIsNone(TactileDetector._detect_cv(Image.new("RGB", (480, 640), "gray")))
+
+
+class FootpathTests(TestCase):
+    def test_ground_hazard_levels(self):
+        from .walk import WalkGuide
+        drain = {"label": "open_drain", "distance_m": 2.0, "in_path": True, "lateral_m": [0.1, 0.6]}
+        hazard, level, msg = WalkGuide._ground([drain])
+        self.assertEqual(level, "stop")
+        self.assertIn("Open drain", msg)
+        self.assertIn("left", msg)
+        steps = {"label": "stairs", "distance_m": 4.5, "in_path": True, "lateral_m": [-0.4, 0.4]}
+        self.assertEqual(WalkGuide._ground([steps])[1], "caution")
+        self.assertIsNone(WalkGuide._ground([{**steps, "in_path": False}]))
+        self.assertIsNone(WalkGuide._ground([{**steps, "distance_m": 9.0}]))
+
+    def test_model_upload_needs_admin(self):
+        from django.contrib.auth.models import User
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        c = APIClient()
+        c.force_authenticate(User.objects.create_user("u", password="x"))
+        self.assertEqual(c.get("/api/models/footpath/").status_code, 403)
+        c.force_authenticate(User.objects.create_superuser("a", password="x"))
+        r = c.post("/api/models/footpath/", {"file": SimpleUploadedFile("best.pt", b"junk")}, format="multipart")
+        self.assertEqual(r.status_code, 400)

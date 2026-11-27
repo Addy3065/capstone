@@ -12,7 +12,7 @@ import binascii
 import io
 
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -215,6 +215,45 @@ class VisionView(APIView):
         data["speak"] = out["summary"]
         data["extra"] = {k: out[k] for k in ("colors", "light", "brightness", "denomination", "people") if k in out}
         return Response(data)
+
+
+class FootpathModelView(APIView):
+    """Admins upload the trained footpath model (best.pt from Colab); live walking guidance uses it at once."""
+    permission_classes = [IsAdminUser]
+    parser_classes = [MultiPartParser]
+
+    def get(self, request):
+        from .walk import walker
+        return Response(walker.footpath.status())
+
+    def post(self, request):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from django.conf import settings
+
+        from .walk import walker
+        upload = request.FILES.get("file")
+        if not upload or not upload.name.endswith(".pt"):
+            return Response({"detail": "Send the model as a .pt file in the 'file' field."}, status=400)
+        target = Path(settings.BASE_DIR) / "models" / "footpath.pt"
+        target.parent.mkdir(exist_ok=True)
+        fd, tmp = tempfile.mkstemp(suffix=".pt", dir=target.parent)
+        with os.fdopen(fd, "wb") as f:
+            for chunk in upload.chunks():
+                f.write(chunk)
+        try:
+            from ultralytics import YOLO
+            names = set(YOLO(tmp).names.values())
+        except Exception as exc:
+            os.unlink(tmp)
+            return Response({"detail": f"Not a YOLO model: {exc}"}, status=400)
+        if not names & {"tactile_guide", "tactile_warning", "pothole", "open_drain", "stairs", "curb"}:
+            os.unlink(tmp)
+            return Response({"detail": f"Unexpected classes {sorted(names)}; train with footpath_colab.ipynb."}, status=400)
+        os.replace(tmp, target)
+        return Response(walker.footpath.status(), status=201)
 
 
 class VisionHistoryViewSet(Limited, mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.DestroyModelMixin,

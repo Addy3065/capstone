@@ -5,8 +5,10 @@ Each frame is judged on its own and kept cheap (~0.1-0.3 s on CPU):
 - distance from where an object touches the ground (camera held at chest height),
   falling back to its apparent size;
 - a walking corridor about one body-width wide, projected into the image;
-- tactile paving ("braille blocks"): a trained model at models/tactile.pt when present,
-  otherwise a colour + texture detector for yellow guide/warning tiles.
+- footpath hazards (braille blocks, curbs, steps, potholes, open drains, speed bumps, bollards,
+  zebra crossings, barriers) from models/footpath.pt when present (trained with
+  training/footpath_colab.ipynb, uploaded to /api/models/footpath/);
+- without it, braille blocks come from models/tactile.pt or a colour + texture detector.
 """
 import logging
 import math
@@ -169,12 +171,83 @@ class TactileDetector:
                 "texture": round(float(coherence), 3), "method": "color+texture"}
 
 
+# Footpath model classes -> (spoken name, stop within m, caution within m). Tactile classes handled apart.
+GROUND = {
+    "open_drain": ("Open drain", 3.0, 7.0),
+    "pothole": ("Pothole", 2.5, 6.0),
+    "stairs": ("Steps", 2.5, 6.0),
+    "curb": ("Curb", 1.2, 4.0),
+    "barrier": ("Barrier", STOP_M, CAUTION_M),
+    "bollard": ("Pole", STOP_M, CAUTION_M),
+    "speed_bump": ("Speed bump", 0, 4.0),
+}
+GROUND_HALF_M = 0.7  # ground hazards: a little wider than the body corridor, feet drift
+
+
+class FootpathDetector:
+    """Custom YOLO model for things on the footpath that COCO does not know."""
+
+    def __init__(self):
+        self._model = None
+        self._mtime = None
+
+    @property
+    def path(self):
+        return Path(settings.BASE_DIR) / "models" / "footpath.pt"
+
+    def model(self):
+        mtime = self.path.stat().st_mtime if self.path.exists() else None
+        if mtime != self._mtime:
+            self._mtime, self._model = mtime, None
+            if mtime:
+                try:
+                    from ultralytics import YOLO
+                    self._model = YOLO(str(self.path))
+                    log.info("Loaded footpath model: %s", sorted(self._model.names.values()))
+                except Exception as exc:
+                    log.warning("Footpath model failed to load: %s", exc)
+        return self._model
+
+    def status(self):
+        m = self.model()
+        return {"loaded": bool(m), "classes": sorted(m.names.values()) if m else [],
+                "updated": self._mtime}
+
+    def detect(self, img, imgsz):
+        """Returns (hazards, tactile) or None when no model is installed."""
+        model = self.model()
+        if not model:
+            return None
+        res = model.predict(img, imgsz=imgsz, conf=0.4, verbose=False)[0]
+        hazards, tactile = [], None
+        for box, conf, cls in zip(res.boxes.xyxyn.tolist(), res.boxes.conf.tolist(), res.boxes.cls.tolist()):
+            label = res.names[int(cls)]
+            box = [round(v, 4) for v in box]
+            if label.startswith("tactile"):
+                kind = "warning" if "warn" in label else "guide"
+                # Warning blocks win over guide blocks, then the nearest.
+                if tactile is None or (kind, box[3]) > (tactile["kind"], tactile["box"][3]):
+                    tactile = {"kind": kind, "box": box, "confidence": round(conf, 3), "method": "footpath"}
+                continue
+            x1, y1, x2, y2 = box
+            dist = 0.8 if y2 > 0.97 else (_ground_distance(y2) or 10.0)
+            left, right = _lateral_m(x1, dist), _lateral_m(x2, dist)
+            hazards.append({
+                "label": label, "confidence": round(conf, 3), "box": box, "distance_m": round(dist, 1),
+                "side": _side((x1 + x2) / 2), "lateral_m": [round(left, 2), round(right, 2)],
+                "in_path": left < GROUND_HALF_M and right > -GROUND_HALF_M,
+            })
+        hazards.sort(key=lambda o: o["distance_m"])
+        return hazards, tactile
+
+
 class WalkGuide:
     def __init__(self):
         self.cfg = settings.VISION
         self._lock = threading.Lock()
         self._model = None
         self.tactile = TactileDetector()
+        self.footpath = FootpathDetector()
 
     def model(self):
         if self._model is None:
@@ -224,11 +297,39 @@ class WalkGuide:
             return "right" if center < 0 else "left"
         return "right" if r > l else "left"
 
+    @staticmethod
+    def _ground(hazards):
+        """Most urgent footpath hazard in the walking path: (hazard, level, sentence) or None."""
+        best = None
+        for h in hazards:
+            if h["label"] not in GROUND or not h["in_path"]:
+                continue
+            name, stop_m, caution_m = GROUND[h["label"]]
+            d = h["distance_m"]
+            if d < stop_m:
+                level = "stop"
+                msg = f"Stop. {name} right in front."
+            elif d < caution_m:
+                level = "caution"
+                msg = f"{name} ahead, {_fmt(d)}."
+            else:
+                continue
+            if h["label"] in ("stairs", "curb"):
+                msg += " Step carefully."
+            elif h["label"] in ("open_drain", "pothole", "barrier", "bollard"):
+                way = "left" if sum(h["lateral_m"]) > 0 else "right"
+                msg += f" Go around on the {way}."
+            rank = (level == "stop", -d)
+            if best is None or rank > best[0]:
+                best = (rank, h, level, msg)
+        return best[1:] if best else None
+
     def guide(self, img):
         start = time.perf_counter()
         with self._lock:
             objs = self.objects(img)
-            tactile = self.tactile.detect(img)
+            found = self.footpath.detect(img, self.cfg["WALK_IMGSZ"])
+            hazards, tactile = found if found else ([], self.tactile.detect(img))
         path = [o for o in objs if o["in_path"]]
         blocker = path[0] if path else None
         vehicles = [o for o in objs if o["label"] in VEHICLES and o["distance_m"] < VEHICLE_STOP_M and not o["in_path"]]
@@ -245,6 +346,21 @@ class WalkGuide:
             way = self._escape(objs, blocker)
             parts.append(f"{blocker['label'].capitalize()} ahead, {_fmt(blocker['distance_m'])}. Keep {way}.")
             key = ["caution", blocker["label"], way]
+        ground = self._ground(hazards)
+        if ground:
+            g, glevel, msg = ground
+            if glevel == "stop" or level == "clear":
+                level = "stop" if "stop" in (level, glevel) else glevel
+            if glevel == "stop":
+                parts.insert(0, msg)
+            else:
+                parts.append(msg)
+            key += [glevel, g["label"]]
+        crossing = next((h for h in hazards if h["label"] == "crosswalk" and h["distance_m"] < 8), None)
+        if crossing:
+            parts.append("Zebra crossing ahead.")
+            key += ["crosswalk"]
+
         if vehicles:
             v = vehicles[0]
             if level == "clear":
@@ -286,6 +402,7 @@ class WalkGuide:
             "hazard": level == "stop",
             "objects": objs,
             "tactile": tactile,
+            "hazards": hazards,
             "width": w,
             "height": h,
             "latency_ms": int((time.perf_counter() - start) * 1000),
