@@ -102,6 +102,9 @@ export default function Settings() {
 
       <Card title="Account" icon="account-circle">
         <Row icon="account" label={s.user?.profile?.full_name || s.user?.username || 'User'} sub={s.user?.email || s.user?.username} />
+        {s.quickLogin && s.quickLogin.username === s.user?.username ? (
+          <Text style={T.mut} selectable>Automatic login, keep it to sign in on another phone: {s.quickLogin.username} / {s.quickLogin.password}</Text>
+        ) : null}
         <Button label="Profile & medical info" icon="card-account-details" variant="outline" onPress={() => router.push('/profile')} />
         <Button label="Emergency contacts" icon="account-group" variant="outline" onPress={() => router.push('/contacts')} />
         <Button label="Medical ID" icon="medical-bag" variant="outline" onPress={() => router.push('/medical')} />

@@ -1,16 +1,33 @@
 import * as Haptics from 'expo-haptics';
 import * as Speech from 'expo-speech';
+import { AccessibilityInfo } from 'react-native';
 
 let opts = { rate: 1, language: 'en-US', enabled: true, haptics: true };
+let screenReader = false;
+
+AccessibilityInfo.isScreenReaderEnabled().then((on) => { screenReader = on; }).catch(() => {});
+AccessibilityInfo.addEventListener?.('screenReaderChanged', (on) => { screenReader = on; });
+
+export const isScreenReaderOn = () => screenReader;
 
 export const configureSpeech = (next) => {
   opts = { ...opts, ...next };
 };
 
+// Content the user asked for (scan results, location, alerts): always spoken by our own voice so it
+// is heard even when TalkBack is off, and can be read at the user's chosen rate.
 export function say(text, { interrupt = true, force = false } = {}) {
   if (!text || (!opts.enabled && !force)) return;
   if (interrupt) Speech.stop();
   Speech.speak(String(text), { rate: opts.rate, language: opts.language });
+}
+
+// Short interface feedback ("Home", "Cancelled"): goes through TalkBack when it is running, so the
+// two voices never talk over each other; falls back to our own voice otherwise.
+export function sayUI(text) {
+  if (!text) return;
+  if (screenReader) AccessibilityInfo.announceForAccessibility(String(text));
+  else say(text);
 }
 
 export const stopSpeaking = () => Speech.stop();

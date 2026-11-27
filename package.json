@@ -1,0 +1,8 @@
+{
+  "name": "capstone-backend",
+  "private": true,
+  "description": "Root entry used by the live preview: starts the Django backend on $PORT.",
+  "scripts": {
+    "start": "bash backend/serve.sh"
+  }
+}

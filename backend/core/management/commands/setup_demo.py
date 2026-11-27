@@ -1,3 +1,5 @@
+import os
+
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
 from rest_framework.authtoken.models import Token
@@ -9,8 +11,9 @@ class Command(BaseCommand):
     def handle(self, *args, **opts):
         User = get_user_model()
         if not User.objects.filter(username="admin").exists():
-            User.objects.create_superuser("admin", "admin@example.com", "admin123")
-            self.stdout.write("Admin created  -> admin / admin123")
+            pw = os.environ.get("ADMIN_PASSWORD", "admin123")
+            User.objects.create_superuser("admin", "admin@example.com", pw)
+            self.stdout.write("Admin created  -> admin / " + ("(ADMIN_PASSWORD)" if "ADMIN_PASSWORD" in os.environ else pw))
         demo, created = User.objects.get_or_create(username="demo")
         if created:
             demo.set_password("demo123")

@@ -136,6 +136,36 @@ export function Tile({ label, sub, icon, color = C.y, onPress, onLongPress, styl
   );
 }
 
+// Full-width action for the main screens: one big target per line (min 88 pt high), title + one-line
+// description, read by TalkBack as a single button with a hint.
+export function BigAction({ label, sub, icon, onPress, onLongPress, primary, danger, hint, busy }) {
+  const bg = danger ? C.red : primary ? C.y : C.card;
+  const fg = danger ? '#fff' : primary ? '#000' : C.fg;
+  const fg2 = danger ? '#fff' : primary ? '#1C1C1E' : C.mut;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={sub ? `${label}. ${sub}` : label}
+      accessibilityHint={hint}
+      accessibilityState={{ busy: !!busy }}
+      onPress={() => {
+        buzz.medium();
+        onPress?.();
+      }}
+      onLongPress={onLongPress}
+      delayLongPress={800}
+      style={({ pressed }) => [st.big, { backgroundColor: bg }, !primary && !danger && st.bigOutline, pressed && { opacity: 0.8 }]}
+    >
+      <Icon name={icon} size={36} color={primary || danger ? fg : C.y} />
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text style={[st.bigLabel, { color: fg }]}>{label}</Text>
+        {sub ? <Text style={[st.bigSub, { color: fg2 }]}>{sub}</Text> : null}
+      </View>
+      {busy ? <ActivityIndicator color={fg} /> : null}
+    </Pressable>
+  );
+}
+
 export function Chips({ options, value, onChange, scroll }) {
   const items = options.map((o) => {
     const active = o.value === value;
@@ -310,10 +340,10 @@ export const T = StyleSheet.create({
 const st = StyleSheet.create({
   screen: { flex: 1, backgroundColor: C.bg },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 2 },
-  title: { color: C.fg, fontSize: 30, fontWeight: '800', letterSpacing: -0.5 },
-  subtitle: { color: C.mut, fontSize: 15, marginTop: 2 },
-  section: { color: C.mut, fontSize: 13, fontWeight: '800', letterSpacing: 1.2, textTransform: 'uppercase' },
-  card: { backgroundColor: C.card, borderRadius: R, padding: 16, gap: 12, borderWidth: 1, borderColor: C.border },
+  title: { color: C.fg, fontSize: 34, fontWeight: '700', letterSpacing: -0.6 },
+  subtitle: { color: C.mut, fontSize: 17, marginTop: 2 },
+  section: { color: C.fg, fontSize: 20, fontWeight: '700', letterSpacing: -0.2 },
+  card: { backgroundColor: C.card, borderRadius: R, padding: 16, gap: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   iconBubble: { width: 32, height: 32, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   cardTitle: { color: C.fg, fontSize: 17, fontWeight: '700' },
@@ -325,11 +355,15 @@ const st = StyleSheet.create({
   tileIcon: { width: 56, height: 56, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   tileLabel: { color: C.fg, fontSize: 17, fontWeight: '800', textAlign: 'center' },
   tileSub: { color: C.mut, fontSize: 13, textAlign: 'center', marginTop: 2 },
+  big: { flexDirection: 'row', alignItems: 'center', gap: 16, minHeight: 88, borderRadius: R, paddingHorizontal: 20, paddingVertical: 16 },
+  bigOutline: { borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },
+  bigLabel: { fontSize: 22, fontWeight: '700', letterSpacing: -0.3 },
+  bigSub: { fontSize: 16, fontWeight: '400' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, minHeight: 44, borderRadius: 22, borderWidth: 1, borderColor: C.border, backgroundColor: C.card2 },
   chipText: { color: C.fg, fontSize: 15, fontWeight: '600' },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44 },
-  rowLabel: { color: C.fg, fontSize: 16, fontWeight: '600' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56 },
+  rowLabel: { color: C.fg, fontSize: 17, fontWeight: '500' },
   rowSub: { color: C.mut, fontSize: 13, marginTop: 2 },
   rowValue: { color: C.fg, fontSize: 16, fontWeight: '700' },
   fieldLabel: { color: C.mut, fontSize: 14, fontWeight: '600' },

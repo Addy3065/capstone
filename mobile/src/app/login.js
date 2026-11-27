@@ -10,7 +10,7 @@ import { useApp } from '../lib/store';
 import { C } from '../lib/theme';
 
 export default function Login() {
-  const { settings, update, signIn } = useApp();
+  const { settings, update, signIn, quickStart } = useApp();
   const router = useRouter();
   const [tab, setTab] = useState('login');
   const [editServer, setEditServer] = useState(!settings.serverUrl);
@@ -37,6 +37,22 @@ export default function Login() {
     } catch (e) {
       setMsg(e.message);
       buzz.error();
+      say(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const quick = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await quickStart();
+      buzz.success();
+      say('Account created. Welcome.');
+      router.replace('/home');
+    } catch (e) {
+      setMsg(e.message);
       say(e.message);
     } finally {
       setBusy(false);
@@ -96,6 +112,7 @@ export default function Login() {
           <Button big label={tab === 'login' ? 'Sign in' : 'Create account'} icon="arrow-right-circle" onPress={submit} loading={busy} disabled={!form.username || !form.password} />
           {tab === 'login' && <Text style={[T.mut, { textAlign: 'center' }]}>Demo: demo / demo123</Text>}
         </Card>
+        <Button big label="Start without typing" icon="account-arrow-right" variant="outline" hint="Creates a private account for you automatically" onPress={quick} disabled={busy} />
       </Screen>
     </KeyboardAvoidingView>
   );

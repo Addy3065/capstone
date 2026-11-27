@@ -27,3 +27,6 @@ local.properties
 *.jks
 *.keystore
 google-services.json
+.agent-orch/shots/
+backend/staticfiles/
+backend/models/

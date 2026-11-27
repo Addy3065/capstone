@@ -3,12 +3,13 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import { api, configureApi, normalizeUrl } from './api';
 import { configureSpeech } from './speech';
+import { DEFAULT_SERVER } from './theme';
 
 const KEY = 'visionassist.settings.v1';
 
 export const DEFAULTS = {
   onboarded: false,
-  serverUrl: '',
+  serverUrl: DEFAULT_SERVER,
   token: '',
   user: null,
   mode: 'phone',
@@ -60,7 +61,8 @@ export function AppProvider({ children }) {
   useEffect(() => {
     AsyncStorage.getItem(KEY)
       .then((raw) => {
-        const saved = raw ? { ...DEFAULTS, ...JSON.parse(raw) } : DEFAULTS;
+        const saved = raw ? { ...DEFAULTS, ...JSON.parse(raw) } : { ...DEFAULTS };
+        if (!saved.serverUrl) saved.serverUrl = DEFAULT_SERVER;
         if (saved.token && saved.serverUrl) saved.onboarded = true;
         ref.current = saved;
         apply(saved);
@@ -104,6 +106,17 @@ export function AppProvider({ children }) {
     [commit],
   );
 
+  // One-tap start for blind users: makes a private account on the server so nothing has to be typed.
+  // The generated login is kept on the phone (Settings → Account shows it) so it can be reused.
+  const quickStart = useCallback(async () => {
+    const id = Math.random().toString(36).slice(2, 10);
+    const password = `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+    const res = await api.post('/auth/register/', { username: `user-${id}`, password });
+    signIn(res.token, res.user);
+    commit({ ...ref.current, quickLogin: { username: `user-${id}`, password } });
+    return res;
+  }, [commit, signIn]);
+
   const setUser = useCallback((user) => commit({ ...ref.current, user }), [commit]);
 
   const signOut = useCallback(
@@ -119,8 +132,8 @@ export function AppProvider({ children }) {
   }, [signOut]);
 
   const value = useMemo(
-    () => ({ settings, ready, update, signIn, signOut, setUser }),
-    [settings, ready, update, signIn, signOut, setUser],
+    () => ({ settings, ready, update, signIn, signOut, setUser, quickStart }),
+    [settings, ready, update, signIn, signOut, setUser, quickStart],
   );
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

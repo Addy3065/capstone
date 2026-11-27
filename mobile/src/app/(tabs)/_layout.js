@@ -1,5 +1,6 @@
-import { Redirect, Tabs } from 'expo-router';
+import { Redirect, Tabs, usePathname } from 'expo-router';
 import { View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import MicButton from '../../components/MicButton';
 import { Icon } from '../../components/ui';
@@ -14,6 +15,8 @@ const tab = (title, icon) => ({
 
 export default function TabsLayout() {
   const { ready, settings } = useApp();
+  const insets = useSafeAreaInsets();
+  const path = usePathname();
   if (ready && !settings.token) return <Redirect href="/login" />;
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
@@ -22,8 +25,9 @@ export default function TabsLayout() {
           headerShown: false,
           tabBarActiveTintColor: C.y,
           tabBarInactiveTintColor: C.mut,
-          tabBarStyle: { backgroundColor: C.card, borderTopColor: C.border, height: 68, paddingTop: 6 },
-          tabBarLabelStyle: { fontSize: 12, fontWeight: '700' },
+          tabBarStyle: { backgroundColor: C.bg, borderTopColor: C.border, height: 72 + insets.bottom, paddingTop: 8, paddingBottom: insets.bottom + 8 },
+          tabBarLabelStyle: { fontSize: 13, fontWeight: '600' },
+          tabBarItemStyle: { minHeight: 56 },
         }}
       >
         <Tabs.Screen name="home" options={tab('Home', 'home-variant')} />
@@ -32,7 +36,7 @@ export default function TabsLayout() {
         <Tabs.Screen name="device" options={tab('Glasses', 'glasses')} />
         <Tabs.Screen name="settings" options={tab('Settings', 'cog')} />
       </Tabs>
-      <MicButton />
+      {path !== '/home' && <MicButton bottom={84} />}
     </View>
   );
 }

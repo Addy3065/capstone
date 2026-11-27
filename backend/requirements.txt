@@ -8,3 +8,5 @@ numpy>=1.26
 ultralytics>=8.4.200
 easyocr>=1.7.2
 opencv-python>=4.8
+gunicorn>=23
+whitenoise>=6.8
