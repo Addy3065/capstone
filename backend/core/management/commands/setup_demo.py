@@ -10,10 +10,14 @@ class Command(BaseCommand):
 
     def handle(self, *args, **opts):
         User = get_user_model()
-        if not User.objects.filter(username="admin").exists():
-            pw = os.environ.get("ADMIN_PASSWORD", "admin123")
-            User.objects.create_superuser("admin", "admin@example.com", pw)
-            self.stdout.write("Admin created  -> admin / " + ("(ADMIN_PASSWORD)" if "ADMIN_PASSWORD" in os.environ else pw))
+        name = os.environ.get("ADMIN_USERNAME", "admin")
+        pw = os.environ.get("ADMIN_PASSWORD", "admin123")
+        admin, _ = User.objects.get_or_create(username=name)
+        admin.is_staff = admin.is_superuser = True
+        if not admin.check_password(pw):
+            admin.set_password(pw)
+        admin.save()
+        self.stdout.write("Admin          -> " + name + " / (ADMIN_PASSWORD)")
         demo, created = User.objects.get_or_create(username="demo")
         if created:
             demo.set_password("demo123")

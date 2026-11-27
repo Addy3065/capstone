@@ -11,7 +11,7 @@ _Durable knowledge for every agent session: architecture, conventions, decisions
 - Main screens use `BigAction` (ui.js): full-width, ≥88pt, one action per line. Palette in `lib/theme.js`: black/grey + single yellow accent; red/green/orange for meaning only.
 
 ## Decisions
-- Live backend: https://capstone.greygoose.baby via agent-orch preview; root `package.json` start → `backend/serve.sh` (migrate, collectstatic, gunicorn 1 worker/8 threads on $PORT). Env in root `.env` (DEBUG=False, ADMIN_PASSWORD for the `admin` user). SQLite at `backend/db.sqlite3`.
+- Live backend: https://capstone.greygoose.baby via agent-orch preview; root `package.json` start → `backend/serve.sh` (migrate, collectstatic, gunicorn 1 worker/8 threads on $PORT). Env in root `.env` (DEBUG=False, ADMIN_USERNAME + ADMIN_PASSWORD; `setup_demo` re-applies them on every start). SQLite at `backend/db.sqlite3`.
 - App defaults to that server (`DEFAULT_SERVER` in theme.js). Onboarding is one button: permissions + auto-created account (`quickStart` in store.js), no typing.
 - APK is built by GitHub Actions (`.github/workflows/android-apk.yml`, expo prebuild + gradle, arm64 only) and published as the rolling release `android-latest`. This server is aarch64 with little disk, so it can't build Android locally.
 
