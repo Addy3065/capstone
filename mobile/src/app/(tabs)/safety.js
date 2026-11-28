@@ -86,7 +86,7 @@ export default function Safety() {
         <Tile label="Places" sub="Navigation" icon="navigation-variant" color={C.orange} onPress={() => router.push('/places')} />
       </View>
 
-      {safety.lastResult && !safety.lastResult.smsOpened && (
+      {safety.lastResult && !['sent', 'opened'].includes(safety.lastResult.sms) && (
         <Card title="Emergency message" icon="message-alert" color={C.orange}>
           <Text style={T.body} selectable>{safety.lastResult.message}</Text>
           <Button label="Share message" icon="share" onPress={() => Share.share({ message: safety.lastResult.message })} />

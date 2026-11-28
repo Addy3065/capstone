@@ -127,6 +127,40 @@ class FlowTests(TestCase):
         self.assertEqual(APIClient().get("/api/health/").status_code, 200)
 
 
+class SOSExtrasTests(TestCase):
+    def setUp(self):
+        self.c = APIClient()
+        r = self.c.post("/api/auth/register/", {"username": "dev", "password": "secret12"}, format="json")
+        self.c.credentials(HTTP_AUTHORIZATION=f"Token {r.data['token']}")
+
+    def test_only_one_contact_is_called(self):
+        a = self.c.post("/api/contacts/", {"name": "A", "phone": "1", "call_on_sos": True}, format="json").data
+        b = self.c.post("/api/contacts/", {"name": "B", "phone": "2", "call_on_sos": True}, format="json").data
+        calls = {c["id"]: c["call_on_sos"] for c in self.c.get("/api/contacts/").data}
+        self.assertEqual(calls, {a["id"]: False, b["id"]: True})
+        self.c.patch(f"/api/contacts/{a['id']}/", {"call_on_sos": True}, format="json")
+        calls = {c["id"]: c["call_on_sos"] for c in self.c.get("/api/contacts/").data}
+        self.assertEqual(calls, {a["id"]: True, b["id"]: False})
+
+    def test_sos_photos_and_family_feed(self):
+        self.c.post("/api/locations/", {"latitude": 12.9, "longitude": 77.6}, format="json")
+        self.c.post("/api/locations/", {"latitude": 12.91, "longitude": 77.61}, format="json")
+        self.c.post("/api/events/", {"kind": "detection", "message": "Cat ahead"}, format="json")
+        alert = self.c.post("/api/sos/", {"latitude": 12.9, "longitude": 77.6}, format="json").data
+        for n in range(1, 6):
+            r = self.c.post(f"/api/sos/{alert['id']}/photo/", {"image": jpeg()}, format="multipart")
+            self.assertEqual(r.data["number"], n)
+        r = self.c.post(f"/api/sos/{alert['id']}/photo/", {"image": jpeg()}, format="multipart")
+        self.assertEqual(r.status_code, 409)
+        link = self.c.get("/api/care-link/").data["url"]
+        data = APIClient().get(f"/api/care/{link.rstrip('/').split('/')[-1]}/").data
+        self.assertEqual(data["vision"][0]["task"], "SOS photo")
+        kinds = [a["kind"] for a in data["activity"]]
+        self.assertEqual(kinds.count("location"), 1)  # two points in the same hour -> one ping
+        self.assertIn("sos", kinds)
+        self.assertNotIn("detection", kinds)
+
+
 class PlatformTests(TestCase):
     def setUp(self):
         self.c = APIClient()

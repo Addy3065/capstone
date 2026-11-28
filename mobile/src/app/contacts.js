@@ -44,6 +44,10 @@ export default function Contacts() {
     }
   };
 
+  const caller = list.find((c) => c.call_on_sos);
+  // The server clears the other contacts when one is chosen, so only one is ever called.
+  const setCaller = (c, on) => api.patch(`/contacts/${c.id}/`, { call_on_sos: on }).then(load).catch(() => {});
+
   const remove = (c) =>
     Alert.alert('Remove contact?', c.name, [
       { text: 'Cancel', style: 'cancel' },
@@ -56,10 +60,8 @@ export default function Contacts() {
         list.map((c) => (
           <Card key={c.id}>
             <Row icon="account" label={c.name} sub={`${c.relation || 'Contact'} · ${c.phone}`} color={C.y} />
-            <Text style={T.mut}>
-              {c.notify_sms ? 'Gets SOS message' : 'No SOS message'}
-              {c.call_on_sos ? ' · Called on SOS' : ''}
-            </Text>
+            <Text style={T.mut}>{c.notify_sms ? 'Gets SOS message' : 'No SOS message'}</Text>
+            <Toggle label="Call during SOS" value={!!c.call_on_sos} onChange={(v) => setCaller(c, v)} />
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <Button style={{ flex: 1 }} label="Call" icon="phone" onPress={() => Linking.openURL(`tel:${c.phone}`)} />
               <Button style={{ flex: 1 }} label="Remove" icon="delete" variant="outline" color={C.red} onPress={() => remove(c)} />
@@ -75,12 +77,17 @@ export default function Contacts() {
         <Field label="Phone (with country code)" value={form.phone} onChangeText={set('phone')} keyboardType="phone-pad" placeholder="+91…" />
         <Field label="Relation" value={form.relation} onChangeText={set('relation')} placeholder="Mother, friend, caretaker…" />
         <Toggle label="Send SOS message" value={form.notify_sms} onChange={set('notify_sms')} />
-        <Toggle label="Call during SOS" value={form.call_on_sos} onChange={set('call_on_sos')} />
+        <Toggle
+          label="Call during SOS"
+          sub={caller ? `Only one contact is called. This replaces ${caller.name}.` : 'Only one contact is called.'}
+          value={form.call_on_sos}
+          onChange={set('call_on_sos')}
+        />
         {error && <Text style={{ color: C.red }}>{error}</Text>}
         <Button label="Save contact" icon="content-save" onPress={add} loading={busy} disabled={!form.name || !form.phone} />
       </Card>
       <Text style={[T.mut, { textAlign: 'center' }]}>
-        <Icon name="information-outline" size={14} color={C.mut} /> SOS opens an SMS with your live location for these contacts.
+        <Icon name="information-outline" size={14} color={C.mut} /> SOS texts your live location to these contacts automatically and calls the one marked for calls.
       </Text>
     </Screen>
   );

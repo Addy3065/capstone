@@ -226,11 +226,13 @@ class VisionResult(TimeStamped):
         MONEY = "money", "Currency note"
         COLOR = "color", "Color & light"
         PEOPLE = "people", "People & faces"
+        SOS = "sos", "SOS photo"
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="vision_results")
     device = models.ForeignKey(Device, on_delete=models.SET_NULL, null=True, blank=True)
     source = models.CharField(max_length=10, choices=Source.choices, default=Source.PHONE)
     camera = models.ForeignKey("WifiCamera", on_delete=models.SET_NULL, null=True, blank=True)
+    sos = models.ForeignKey("SOSAlert", on_delete=models.SET_NULL, null=True, blank=True, related_name="photos")
     task = models.CharField(max_length=10, choices=Task.choices)
     image = models.ImageField(upload_to="vision/%Y/%m/%d/", null=True, blank=True)
     detections = models.JSONField(default=list, blank=True)

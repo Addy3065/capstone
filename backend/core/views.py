@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from django.contrib.auth import authenticate
+from django.core.files.base import ContentFile
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
@@ -143,8 +144,16 @@ class ContactViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return self.request.user.contacts.all()
 
+    # Only one contact is called during an SOS: choosing a new one clears the others.
+    def _one_caller(self, contact):
+        if contact.call_on_sos:
+            self.request.user.contacts.exclude(pk=contact.pk).update(call_on_sos=False)
+
     def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
+        self._one_caller(serializer.save(user=self.request.user))
+
+    def perform_update(self, serializer):
+        self._one_caller(serializer.save())
 
 
 class DeviceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin,
@@ -395,6 +404,21 @@ class SOSViewSet(Limited, mixins.ListModelMixin, mixins.RetrieveModelMixin, view
     @action(detail=True, methods=["post"])
     def resolve(self, request, pk=None):
         return self._close(request, SOSAlert.Status.RESOLVED, "SOS resolved")
+
+    # The phone takes 5 photos after an SOS (right away, then every 30 s) for the family view.
+    @action(detail=True, methods=["post"], parser_classes=[JSONParser, MultiPartParser, FormParser])
+    def photo(self, request, pk=None):
+        alert = self.get_object()
+        upload = image_from_request(request)
+        if upload is None:
+            return Response({"detail": "Send an image."}, status=400)
+        n = alert.photos.count() + 1
+        if n > 5:
+            return Response({"detail": "This alert already has 5 photos."}, status=409)
+        result = VisionResult(user=request.user, sos=alert, task=VisionResult.Task.SOS,
+                              summary=f"SOS photo {n} of 5", source=request.data.get("source", "phone"))
+        result.image.save(f"sos-{n}.jpg", ContentFile(upload.read()), save=True)
+        return Response({"id": result.id, "number": n}, status=201)
 
 
 @api_view(["GET"])

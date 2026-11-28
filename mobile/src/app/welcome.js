@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BigAction, Icon } from '../components/ui';
 import { ensureLocationPermission } from '../lib/location';
+import { ensureSOSPermissions } from '../lib/sos';
 import { buzz, say } from '../lib/speech';
 import { useApp } from '../lib/store';
 import { C } from '../lib/theme';
@@ -40,6 +41,8 @@ export default function Welcome() {
       say('Asking for location, used for where am I and for S O S. Choose allow.');
       await ensureLocationPermission().catch(() => {});
       await Accelerometer.requestPermissionsAsync().catch(() => {});
+      say('Asking to send texts and make calls, so S O S can reach your family by itself. Choose allow.');
+      await ensureSOSPermissions();
       if (!settings.token) {
         say('Setting up your account.');
         await quickStart();

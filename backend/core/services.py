@@ -239,14 +239,28 @@ def camera_vision(user, camera, task):
     return run_vision(user, frame, task, source="camera", camera=camera)
 
 
+def care_activity(user, since):
+    """Family view feed: one location ping per hour plus SOS alerts, newest first."""
+    feed, seen = [], set()
+    for lat, lng, src, at in user.locations.filter(created_at__gte=since).values_list(
+            "latitude", "longitude", "source", "created_at"):  # newest first
+        hour = timezone.localtime(at).replace(minute=0, second=0, microsecond=0)
+        if hour not in seen:
+            seen.add(hour)
+            feed.append({"kind": "location", "at": at, "lat": lat, "lng": lng, "source": src})
+    for e in user.events.filter(kind=Event.Kind.SOS, created_at__gte=since - timedelta(days=6))[:10]:
+        feed.append({"kind": "sos", "severity": e.severity, "message": e.message, "at": e.created_at,
+                     "lat": e.latitude, "lng": e.longitude})
+    return sorted(feed, key=lambda x: x["at"], reverse=True)[:40]
+
+
 def care_payload(user, request=None):
     profile = user.profile
     point = user.locations.first()
     device = user.devices.order_by("-last_seen").first()
     alert = user.sos_alerts.filter(status="active").first()
     since = timezone.now() - timedelta(hours=24)
-    events = user.events.filter(created_at__gte=since)
-    vision = user.vision_results.exclude(image="")[:6]
+    vision = user.vision_results.exclude(image="")[:8]
     return {
         "name": profile.full_name or user.username,
         "mode": profile.mode,
@@ -261,9 +275,7 @@ def care_payload(user, request=None):
         "device": {"name": device.name, "online": device.is_online, "battery": device.battery_percent,
                    "distance_cm": device.distance_cm, "last_seen": device.last_seen} if device else None,
         "cameras": [{"name": c.name, "last_ok": c.last_ok} for c in user.cameras.all()],
-        "stats": {k: events.filter(kind=k).count() for k in ("detection", "ocr", "obstacle", "fall", "sos")},
-        "events": [{"kind": e.kind, "severity": e.severity, "source": e.source, "message": e.message,
-                    "at": e.created_at} for e in user.events.all()[:25]],
+        "activity": care_activity(user, since),
         "vision": [{"task": v.get_task_display(), "summary": v.summary, "at": v.created_at,
                     "image": request.build_absolute_uri(v.image.url) if request else v.image.url} for v in vision],
     }

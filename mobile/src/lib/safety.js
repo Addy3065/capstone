@@ -1,11 +1,13 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text } from 'react-native';
+import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+
+import SOSCamera from '../components/SOSCamera';
 
 import { api, onConnectionChange } from './api';
 import { watchPosition } from './location';
 import { startMotion } from './motion';
-import { sendSOS } from './sos';
+import { ensureSOSPermissions, sendSOS } from './sos';
 import { buzz, isScreenReaderOn, say } from './speech';
 import { useApp } from './store';
 import { C } from './theme';
@@ -45,6 +47,11 @@ export function SafetyProvider({ children }) {
     sosRef.current = activeSOS;
   }, [activeSOS]);
 
+  // Existing installs never saw the onboarding prompt for texts and calls.
+  useEffect(() => {
+    if (s.token) ensureSOSPermissions();
+  }, [s.token]);
+
   const refreshSOS = useCallback(() => api.get('/sos/active/').then(setActiveSOS).catch(() => {}), []);
 
   const checkServer = useCallback(async () => {
@@ -79,12 +86,13 @@ export function SafetyProvider({ children }) {
       const res = await sendSOS({ trigger, name: s.user?.profile?.full_name || s.user?.username });
       setLastResult(res);
       if (res.alert) setActiveSOS(res.alert);
-      say(
-        res.error
-          ? 'Server not reachable. Emergency message prepared for your contacts.'
-          : `Emergency alert sent to ${res.contacts} contacts.`,
-        { force: true },
-      );
+      const text = {
+        sent: `Emergency message sent to your contacts.`,
+        opened: 'Emergency message is ready in your messages app. Press send.',
+        failed: 'Could not send the emergency text.',
+        none: 'No contacts to text.',
+      }[res.sms];
+      say(`${text}${res.caller ? ` Calling ${res.caller}.` : ''}`, { force: true });
       buzz.error();
       return res;
     },
@@ -251,6 +259,8 @@ export function SafetyProvider({ children }) {
     <SafetyContext.Provider value={value}>
       {children}
       <Modal visible={!!countdown || !!activeSOS} animationType="fade" transparent={false} statusBarTranslucent onRequestClose={() => {}}>
+        <View style={st.root}>
+        <SOSCamera alertId={activeSOS?.id} />
         <Pressable
           style={st.modal}
           onPress={onSOSTap}
@@ -263,6 +273,7 @@ export function SafetyProvider({ children }) {
           <Text style={st.info}>{countdown ? `${countdown.reason}\nSending alert in ${countdown.left}` : 'Alert sent to your contacts'}</Text>
           <Text style={st.hint}>{"Double-tap anywhere if you're safe"}</Text>
         </Pressable>
+        </View>
       </Modal>
     </SafetyContext.Provider>
   );
@@ -271,6 +282,7 @@ export function SafetyProvider({ children }) {
 export const useSafety = () => useContext(SafetyContext);
 
 const st = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#000' },
   modal: { flex: 1, backgroundColor: '#000', alignItems: 'center', justifyContent: 'center', padding: 32, gap: 24 },
   sos: { color: C.red, fontSize: 120, fontWeight: '800', letterSpacing: 4 },
   info: { color: C.fg, fontSize: 22, fontWeight: '600', textAlign: 'center', lineHeight: 30 },
