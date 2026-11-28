@@ -39,7 +39,7 @@ export default function Vision() {
   const params = useLocalSearchParams();
   const router = useRouter();
   const { settings, update } = useApp();
-  const { server } = useSafety();
+  const { server, sos } = useSafety();
   const [permission, requestPermission] = useCameraPermissions();
   const guide = useWalkGuide();
   const { cam, walk, setWalk, looping } = guide;
@@ -51,6 +51,7 @@ export default function Vision() {
   const [busy, setBusy] = useState(false);
   const [torch, setTorch] = useState(false);
   const [focused, setFocused] = useState(false);
+  const live = focused && !sos; // the camera is released during an SOS
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [device, setDevice] = useState(null);
@@ -85,10 +86,12 @@ export default function Vision() {
   );
 
   useEffect(() => {
-    if (!focused || source !== 'wifi' || busy) return undefined;
+    if (!live || source !== 'wifi' || busy) return undefined;
     const id = setInterval(() => setTick((t) => t + 1), 900);
     return () => clearInterval(id);
-  }, [focused, source, busy]);
+  }, [live, source, busy]);
+
+  if (sos && ready) setReady(false);
 
   const phoneCapture = useCallback(async (task) => {
     if (!cam.current) throw new Error('Camera is not ready yet.');
@@ -231,7 +234,7 @@ export default function Vision() {
 
       {source === 'phone' && granted && (
         <Pressable style={[st.camWrap, looping && { borderColor: levelColor(walk?.level) }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`Phone camera. ${mainLabel}`}>
-          {focused && (
+          {live && (
             <CameraView
               ref={cam}
               style={StyleSheet.absoluteFill}
@@ -243,13 +246,13 @@ export default function Vision() {
             />
           )}
           <CamOverlay busy={busy} looping={looping} walk={looping ? walk : null} torch={torch} onTorch={() => setTorch((t) => !t)} />
-          {!ready && focused && <ActivityIndicator style={StyleSheet.absoluteFill} color={C.y} />}
+          {!ready && live && <ActivityIndicator style={StyleSheet.absoluteFill} color={C.y} />}
         </Pressable>
       )}
 
       {source === 'wifi' && (
         <Pressable style={[st.camWrap, looping && { borderColor: C.blue }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`${wifi.name}. ${mainLabel}`}>
-          {focused && <Image source={{ uri: `${wifi.snapshot_url}?t=${tick}` }} style={StyleSheet.absoluteFill} resizeMode="cover" fadeDuration={0} />}
+          {live && <Image source={{ uri: `${wifi.snapshot_url}?t=${tick}` }} style={StyleSheet.absoluteFill} resizeMode="cover" fadeDuration={0} />}
           <CamOverlay busy={busy} label={wifi.name} />
         </Pressable>
       )}

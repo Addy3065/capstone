@@ -8,7 +8,8 @@ import { api, onConnectionChange } from './api';
 import { watchPosition } from './location';
 import { startMotion } from './motion';
 import { ensureSOSPermissions, sendSOS } from './sos';
-import { buzz, isScreenReaderOn, say } from './speech';
+import { buzz, isScreenReaderOn, say, setSOSLock } from './speech';
+import { stopListening } from './voice';
 import { useApp } from './store';
 import { C } from './theme';
 
@@ -46,6 +47,14 @@ export function SafetyProvider({ children }) {
   useEffect(() => {
     sosRef.current = activeSOS;
   }, [activeSOS]);
+
+  // During an SOS (countdown or active) every other feature pauses: no other speech, no voice
+  // commands, no walk guidance or navigation, and no camera except the 5 SOS photos.
+  const sos = !!countdown || !!activeSOS;
+  useEffect(() => {
+    setSOSLock(sos);
+    if (sos) stopListening();
+  }, [sos]);
 
   // Existing installs never saw the onboarding prompt for texts and calls.
   useEffect(() => {
@@ -249,10 +258,10 @@ export function SafetyProvider({ children }) {
 
   const value = useMemo(
     () => ({
-      countdown, startCountdown, cancelCountdown, activeSOS, refreshSOS, cancelSOS, fire,
+      sos, countdown, startCountdown, cancelCountdown, activeSOS, refreshSOS, cancelSOS, fire,
       position, lastResult, motionOn, subscribeMotion, server, checkServer, sensors,
     }),
-    [countdown, startCountdown, cancelCountdown, activeSOS, refreshSOS, cancelSOS, fire, position, lastResult, motionOn, subscribeMotion, server, checkServer, sensors],
+    [sos, countdown, startCountdown, cancelCountdown, activeSOS, refreshSOS, cancelSOS, fire, position, lastResult, motionOn, subscribeMotion, server, checkServer, sensors],
   );
 
   return (

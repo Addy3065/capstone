@@ -5,6 +5,7 @@ import { Alert, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Banner, Button, Card, Chips, Empty, Field, Icon, Screen, T } from '../components/ui';
 import { api } from '../lib/api';
+import { useSafety } from '../lib/safety';
 import { buzz, say } from '../lib/speech';
 import { C } from '../lib/theme';
 import { shrink } from '../lib/vision';
@@ -22,6 +23,7 @@ export default function People() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
   const [focused, setFocused] = useState(false);
+  const { sos } = useSafety();
 
   const load = useCallback(() => {
     api.get('/people/').then(setPeople).catch((e) => setMsg({ ok: false, text: e.message }));
@@ -103,7 +105,7 @@ export default function People() {
         )}
         {sources.length > 1 && <Chips scroll value={source} onChange={setSource} options={sources} />}
         {source === 'phone' && !permission?.granted && <Button label="Allow camera" icon="camera" onPress={requestPermission} />}
-        {source === 'phone' && permission?.granted && focused && (
+        {source === 'phone' && permission?.granted && focused && !sos && (
           <View style={st.cam}>
             <CameraView ref={cam} style={StyleSheet.absoluteFill} facing={facing} animateShutter={false} />
             <Pressable style={st.flip} onPress={() => setFacing((f) => (f === 'back' ? 'front' : 'back'))} accessibilityRole="button" accessibilityLabel="Switch camera">

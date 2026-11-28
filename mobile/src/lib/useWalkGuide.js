@@ -1,6 +1,7 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { useSafety } from './safety';
 import { buzz, say, stopSpeaking } from './speech';
 import { walkFrame } from './vision';
 
@@ -19,6 +20,8 @@ export function useWalkGuide({ hazardsOnly = false } = {}) {
   const [looping, setLooping] = useState(false);
   const [error, setError] = useState(null);
   const [pictureSize, setPictureSize] = useState(undefined);
+  const { sos } = useSafety();
+  const resumeAfterSOS = useRef(false);
 
   const handle = (res) => {
     const m = memory.current;
@@ -97,6 +100,17 @@ export function useWalkGuide({ hazardsOnly = false } = {}) {
     stopSpeaking();
     if (announce) say(announce);
   }, []);
+
+  // SOS pauses guidance (the screen also drops its camera); it picks up again quietly afterwards.
+  useEffect(() => {
+    if (sos && running.current) {
+      resumeAfterSOS.current = true;
+      stop();
+    } else if (!sos && resumeAfterSOS.current) {
+      resumeAfterSOS.current = false;
+      start(null);
+    }
+  }, [sos, start, stop]);
 
   useEffect(() => () => {
     running.current = false;

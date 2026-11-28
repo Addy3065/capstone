@@ -6,6 +6,7 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { Button, Card, Empty, Row, Screen, T } from '../components/ui';
 import { api } from '../lib/api';
+import { useSafety } from '../lib/safety';
 import { bearing, distanceM, distanceToPath, formatDistance, relative, spokenDistance, spokenDuration, turnHint } from '../lib/geo';
 import { ensureLocationPermission } from '../lib/location';
 import { buzz, say } from '../lib/speech';
@@ -32,6 +33,7 @@ export default function Guide() {
   const [next, setNext] = useState(1);
   const [arrived, setArrived] = useState(false);
   const [focused, setFocused] = useState(false);
+  const { sos } = useSafety();
   const [camReady, setCamReady] = useState(false);
   const [error, setError] = useState(null);
   const heading = useRef(null);
@@ -114,7 +116,7 @@ export default function Guide() {
   useEffect(() => {
     const here = pos?.coords;
     const n = nav.current;
-    if (!here || !dest || n.arrived) return;
+    if (!here || !dest || n.arrived || sos) return; // navigation pauses during an SOS
     if (!route) {
       if (!n.planning && Date.now() - n.lastPlan > 10000) plan(here, false);
       return;
@@ -180,7 +182,7 @@ export default function Guide() {
 
       {permission?.granted ? (
         <View style={[st.cam, looping && level && { borderColor: levelColor(level) }]}>
-          {focused && !arrived && (
+          {focused && !arrived && !sos && (
             <CameraView
               ref={cam}
               style={StyleSheet.absoluteFill}
