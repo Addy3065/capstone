@@ -27,4 +27,5 @@ _Durable knowledge for every agent session: architecture, conventions, decisions
 - Depth model costs ~2.7 s/frame on this CPU, so ENABLE_DEPTH=False in .env; distances come from ground plane/object size.
 - To check the app bundle here: `npx expo export --platform android --no-bytecode` (hermesc is x86-only). Delete mobile/node_modules afterwards; disk is tight.
 - Backend venv (`backend/.venv`) uses CPU torch from download.pytorch.org/whl/cpu; PyPI aarch64 torch pulls CUDA and won't fit on disk (~3 GB free).
+- Media (`/media/`, camera frames + face photos) is served by `django.views.static.serve` in `config/urls.py`, because `static()` does nothing with DEBUG=False.
 - App is dark-only (`userInterfaceStyle: dark`); light mode not done yet.
