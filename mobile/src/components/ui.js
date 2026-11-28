@@ -1,5 +1,5 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import {
   ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View,
 } from 'react-native';
@@ -10,8 +10,12 @@ import { C, R } from '../lib/theme';
 
 export const Icon = MaterialCommunityIcons;
 
+// True under a bar that already covers the top safe area (the main pages' top navigation).
+export const TopInsetContext = createContext(false);
+
 export function Screen({ children, scroll = true, title, subtitle, right, refreshControl, padTop = true }) {
   const insets = useSafeAreaInsets();
+  const insetHandled = useContext(TopInsetContext);
   const header = title ? (
     <View style={st.header}>
       <View style={{ flex: 1 }}>
@@ -21,7 +25,7 @@ export function Screen({ children, scroll = true, title, subtitle, right, refres
       {right}
     </View>
   ) : null;
-  const top = padTop ? insets.top + 10 : 12;
+  const top = padTop && !insetHandled ? insets.top + 10 : 16;
   if (!scroll) {
     return (
       <View style={[st.screen, { paddingTop: top, paddingHorizontal: 16 }]}>
@@ -33,7 +37,7 @@ export function Screen({ children, scroll = true, title, subtitle, right, refres
   return (
     <ScrollView
       style={st.screen}
-      contentContainerStyle={{ paddingTop: top, paddingBottom: 110, paddingHorizontal: 16, gap: 14 }}
+      contentContainerStyle={{ paddingTop: top, paddingBottom: 32, paddingHorizontal: 16, gap: 14 }}
       refreshControl={refreshControl}
       keyboardShouldPersistTaps="handled"
     >

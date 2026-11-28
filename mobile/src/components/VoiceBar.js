@@ -9,7 +9,8 @@ import { C } from '../lib/theme';
 import { listenOnce, stopListening } from '../lib/voice';
 import { Icon, Pulse } from './ui';
 
-export default function MicButton({ bottom = 84 }) {
+// Voice command, pinned to the bottom of every screen (rendered once by the root layout).
+export default function VoiceBar() {
   const insets = useSafeAreaInsets();
   const run = useAssistant();
   const [listening, setListening] = useState(false);
@@ -39,22 +40,25 @@ export default function MicButton({ bottom = 84 }) {
 
   return (
     <>
-      <Pressable
-        onPress={start}
-        style={({ pressed }) => [st.fab, { bottom: bottom + insets.bottom }, pressed && { transform: [{ scale: 0.94 }] }]}
-        accessibilityRole="button"
-        accessibilityLabel="Voice command"
-        accessibilityHint="Say a command such as walk, read text, money, or where am I"
-      >
-        <Icon name="microphone" size={30} color="#000" />
-      </Pressable>
+      <View style={[st.bar, { paddingBottom: Math.max(insets.bottom, 8) + 4 }]}>
+        <Pressable
+          onPress={start}
+          style={({ pressed }) => [st.btn, pressed && { opacity: 0.8 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Voice command"
+          accessibilityHint="Say navigate to a place, walk, read text, settings, or home page"
+        >
+          <Icon name="microphone" size={28} color="#000" />
+          <Text style={st.btnText}>Voice command</Text>
+        </Pressable>
+      </View>
       <Modal visible={listening} transparent animationType="fade" onRequestClose={cancel}>
         <Pressable style={st.overlay} onPress={cancel} accessibilityLabel="Listening. Tap to cancel">
           <Pulse color={C.y} size={130}>
             <View style={st.micBig}><Icon name="microphone" size={56} color="#000" /></View>
           </Pulse>
           <Text style={st.title}>Listening…</Text>
-          <Text style={st.heard}>{heard || 'Say "walk", "read text", "money", "where am I"…'}</Text>
+          <Text style={st.heard}>{heard || 'Say "navigate to…", "walk", "read text", "settings"…'}</Text>
           <Text style={st.hint}>Tap anywhere to cancel</Text>
         </Pressable>
       </Modal>
@@ -63,10 +67,12 @@ export default function MicButton({ bottom = 84 }) {
 }
 
 const st = StyleSheet.create({
-  fab: { position: 'absolute', right: 18, width: 66, height: 66, borderRadius: 33, backgroundColor: C.y, alignItems: 'center', justifyContent: 'center', elevation: 8, shadowColor: '#000', shadowOpacity: 0.5, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
+  bar: { backgroundColor: C.bg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.border, paddingHorizontal: 16, paddingTop: 8 },
+  btn: { minHeight: 64, borderRadius: 14, backgroundColor: C.y, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
+  btnText: { color: '#000', fontSize: 20, fontWeight: '700' },
   overlay: { flex: 1, backgroundColor: '#000000E6', alignItems: 'center', justifyContent: 'center', padding: 28, gap: 12 },
   micBig: { width: 130, height: 130, borderRadius: 65, backgroundColor: C.y, alignItems: 'center', justifyContent: 'center' },
-  title: { color: C.fg, fontSize: 30, fontWeight: '900' },
+  title: { color: C.fg, fontSize: 30, fontWeight: '700' },
   heard: { color: C.y, fontSize: 20, textAlign: 'center', fontWeight: '600' },
   hint: { color: C.mut, fontSize: 15, marginTop: 20 },
 });

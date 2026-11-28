@@ -25,6 +25,7 @@ from .services import (
     run_walk,
     sos_message, trigger_sos,
 )
+from .routing import RoutingError, search_places, walking_route
 from .vision import VisionUnavailable, engine
 
 
@@ -69,6 +70,36 @@ class PlaceViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)
+
+
+def _point(value):
+    try:
+        lat, lng = (float(x) for x in str(value).split(","))
+    except (TypeError, ValueError):
+        return None
+    return (lat, lng) if -90 <= lat <= 90 and -180 <= lng <= 180 else None
+
+
+@api_view(["GET"])
+def route(request):
+    a, b = _point(request.query_params.get("from")), _point(request.query_params.get("to"))
+    if not a or not b:
+        return Response({"detail": "from and to must be 'lat,lng'."}, status=400)
+    try:
+        return Response(walking_route(a, b))
+    except RoutingError as exc:
+        return Response({"detail": str(exc)}, status=502)
+
+
+@api_view(["GET"])
+def place_search(request):
+    q = (request.query_params.get("q") or "").strip()
+    if len(q) < 2:
+        return Response({"detail": "Say or type a place name."}, status=400)
+    try:
+        return Response(search_places(q[:120], _point(request.query_params.get("near"))))
+    except RoutingError as exc:
+        return Response({"detail": str(exc)}, status=502)
 
 
 class RegisterView(APIView):

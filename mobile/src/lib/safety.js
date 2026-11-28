@@ -1,12 +1,12 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, StyleSheet, Text } from 'react-native';
 
 import { api, onConnectionChange } from './api';
 import { watchPosition } from './location';
 import { startMotion } from './motion';
 import { sendSOS } from './sos';
-import { buzz, say } from './speech';
+import { buzz, isScreenReaderOn, say } from './speech';
 import { useApp } from './store';
 import { C } from './theme';
 
@@ -102,7 +102,7 @@ export function SafetyProvider({ children }) {
       let left = seconds ?? s.sosCountdown;
       setCountdown({ left, trigger, reason });
       buzz.error();
-      say(`${reason}. Sending emergency alert in ${left} seconds. Tap anywhere on the screen if you are okay.`, { force: true });
+      say(`${reason}. Sending emergency alert in ${left} seconds. Double tap anywhere on the screen if you are safe.`, { force: true });
       timer.current = setInterval(() => {
         left -= 1;
         buzz.warning();
@@ -124,7 +124,7 @@ export function SafetyProvider({ children }) {
     stopTimer();
     setCountdown(null);
     buzz.success();
-    say('Cancelled. Glad you are okay.', { force: true });
+    say('S O S stopped. You are safe.', { force: true });
     api.post('/events/', { kind: 'sos', severity: 'info', source: 'phone', message: 'Alert countdown cancelled by user' }).catch(() => {});
   }, []);
 
@@ -135,10 +135,25 @@ export function SafetyProvider({ children }) {
       await api.post(`/sos/${alert.id}/cancel/`);
     } catch {}
     setActiveSOS(null);
-    say('Emergency alert cancelled. Your contacts can see you are safe.', { force: true });
+    buzz.success();
+    say('S O S stopped. You are safe. Your contacts have been told.', { force: true });
   }, []);
 
   useEffect(() => () => stopTimer(), []);
+
+  // The SOS screen stops on a double tap anywhere. With TalkBack on, its own double tap activates
+  // the screen once, so a single activation counts.
+  const lastTap = useRef(0);
+  const onSOSTap = () => {
+    const now = Date.now();
+    if (!isScreenReaderOn() && now - lastTap.current > 450) {
+      lastTap.current = now;
+      return;
+    }
+    lastTap.current = 0;
+    if (timer.current) cancelCountdown();
+    else cancelSOS();
+  };
 
   const phoneImu = s.fallDetection && (s.mode === 'phone' || s.phoneImuBackup);
   const motionOn = !!s.token && (phoneImu || s.shakeSOS);
@@ -235,20 +250,18 @@ export function SafetyProvider({ children }) {
   return (
     <SafetyContext.Provider value={value}>
       {children}
-      <Modal visible={!!countdown} animationType="fade" transparent={false} onRequestClose={cancelCountdown}>
+      <Modal visible={!!countdown || !!activeSOS} animationType="fade" transparent={false} statusBarTranslucent onRequestClose={() => {}}>
         <Pressable
           style={st.modal}
-          onPress={cancelCountdown}
+          onPress={onSOSTap}
           accessibilityRole="button"
-          accessibilityLabel={`${countdown?.reason}. Alert in ${countdown?.left} seconds. Tap anywhere to cancel.`}
+          accessibilityLabel={countdown
+            ? `S O S. ${countdown.reason}. Sending alert in ${countdown.left} seconds. Double tap if you are safe.`
+            : 'S O S active. Your contacts have been alerted. Double tap if you are safe.'}
         >
-          <Text style={st.reason}>{countdown?.reason}</Text>
-          <Text style={st.count}>{countdown?.left}</Text>
-          <Text style={st.info}>Sending emergency alert</Text>
-          <View style={st.ok}>
-            <Text style={st.okText}>{"I'M OK"}</Text>
-            <Text style={st.okSub}>Tap anywhere to cancel</Text>
-          </View>
+          <Text style={st.sos}>SOS</Text>
+          <Text style={st.info}>{countdown ? `${countdown.reason}\nSending alert in ${countdown.left}` : 'Alert sent to your contacts'}</Text>
+          <Text style={st.hint}>{"Double-tap anywhere if you're safe"}</Text>
         </Pressable>
       </Modal>
     </SafetyContext.Provider>
@@ -258,11 +271,8 @@ export function SafetyProvider({ children }) {
 export const useSafety = () => useContext(SafetyContext);
 
 const st = StyleSheet.create({
-  modal: { flex: 1, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 16 },
-  reason: { color: '#fff', fontSize: 30, fontWeight: '800', textAlign: 'center' },
-  count: { color: '#fff', fontSize: 140, fontWeight: '900' },
-  info: { color: '#fff', fontSize: 20, fontWeight: '600' },
-  ok: { marginTop: 30, backgroundColor: '#fff', borderRadius: 30, paddingVertical: 28, paddingHorizontal: 40, alignItems: 'center', width: '100%' },
-  okText: { color: C.red, fontSize: 40, fontWeight: '900' },
-  okSub: { color: '#333', fontSize: 16, marginTop: 4 },
+  modal: { flex: 1, backgroundColor: '#000', alignItems: 'center', justifyContent: 'center', padding: 32, gap: 24 },
+  sos: { color: C.red, fontSize: 120, fontWeight: '800', letterSpacing: 4 },
+  info: { color: C.fg, fontSize: 22, fontWeight: '600', textAlign: 'center', lineHeight: 30 },
+  hint: { color: C.mut, fontSize: 17, textAlign: 'center', position: 'absolute', bottom: 64, left: 32, right: 32 },
 });

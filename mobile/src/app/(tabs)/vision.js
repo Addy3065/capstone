@@ -1,6 +1,5 @@
 import * as Clipboard from 'expo-clipboard';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, Share, StyleSheet, Text, View } from 'react-native';
@@ -8,10 +7,11 @@ import { ActivityIndicator, Image, Pressable, Share, StyleSheet, Text, View } fr
 import { Banner, Button, Card, Chips, Empty, Icon, Row, Screen, T } from '../../components/ui';
 import { api } from '../../lib/api';
 import { quietDeviceVision, useSafety } from '../../lib/safety';
-import { buzz, say, stopSpeaking } from '../../lib/speech';
+import { buzz, say } from '../../lib/speech';
 import { useApp } from '../../lib/store';
 import { C } from '../../lib/theme';
-import { analyze, levelColor, proximityColor, walkFrame } from '../../lib/vision';
+import { useWalkGuide } from '../../lib/useWalkGuide';
+import { analyze, levelColor, proximityColor } from '../../lib/vision';
 
 const MODES = [
   { value: 'walk', label: 'Walk', icon: 'walk' },
@@ -29,8 +29,6 @@ const HINTS = {
   people: 'Point at faces. Add known people in Settings',
 };
 
-// How often an unchanged instruction is repeated while walking.
-const REPEAT_MS = { stop: 3000, caution: 6000, clear: 15000 };
 const LEVEL_LABEL = { stop: 'Stop', caution: 'Caution', clear: 'Clear' };
 
 const pickMode = (task) => (task === 'detect' || task === 'scan' || task === 'find' ? 'walk' : MODES.some((m) => m.value === task) ? task : 'walk');
@@ -43,25 +41,21 @@ export default function Vision() {
   const { settings, update } = useApp();
   const { server } = useSafety();
   const [permission, requestPermission] = useCameraPermissions();
-  const cam = useRef(null);
+  const guide = useWalkGuide();
+  const { cam, walk, setWalk, looping } = guide;
   const busyRef = useRef(false);
-  const loopRef = useRef(false);
-  const memory = useRef({ key: '', lastSpoken: 0 });
   const handled = useRef('');
   const [mode, setMode] = useState(pickMode(params.task));
   const [modeParam, setModeParam] = useState(params.task);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [torch, setTorch] = useState(false);
-  const [looping, setLooping] = useState(false);
   const [focused, setFocused] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [device, setDevice] = useState(null);
   const [cameras, setCameras] = useState([]);
   const [tick, setTick] = useState(0);
-  const [walk, setWalk] = useState(null);
-  const [pictureSize, setPictureSize] = useState(undefined);
 
   if (params.task !== modeParam) {
     setModeParam(params.task);
@@ -74,14 +68,7 @@ export default function Vision() {
   const source = continuous ? 'phone' : wifi ? 'wifi' : settings.cameraSource === 'glasses' && glassesOk ? 'glasses' : 'phone';
   const canCapture = source !== 'phone' || ready;
 
-  const stopLoop = useCallback((announce) => {
-    if (!loopRef.current) return;
-    loopRef.current = false;
-    setLooping(false);
-    deactivateKeepAwake('vision').catch(() => {});
-    stopSpeaking();
-    if (announce) say(announce);
-  }, []);
+  const stopLoop = guide.stop;
 
   useFocusEffect(
     useCallback(() => {
@@ -107,7 +94,7 @@ export default function Vision() {
     if (!cam.current) throw new Error('Camera is not ready yet.');
     const pic = await cam.current.takePictureAsync({ quality: 0.7, shutterSound: false });
     return analyze(task, pic.uri);
-  }, []);
+  }, [cam]);
 
   const wifiCapture = useCallback(
     async (task) => {
@@ -166,81 +153,13 @@ export default function Vision() {
     [canCapture, grab],
   );
 
-  const onCameraReady = async () => {
+  const onCameraReady = () => {
     setReady(true);
-    if (pictureSize !== undefined) return;
-    // Live guidance only needs a small frame; capturing one is much faster than a full photo.
-    try {
-      const sizes = (await cam.current?.getAvailablePictureSizesAsync()) || [];
-      const dims = sizes
-        .map((v) => ({ v, n: v.split('x').map(Number) }))
-        .filter(({ n }) => n.length === 2 && Math.max(...n) >= 640)
-        .sort((a, b) => a.n[0] * a.n[1] - b.n[0] * b.n[1]);
-      setPictureSize(dims[0]?.v ?? null);
-    } catch {
-      setPictureSize(null);
-    }
-  };
-
-  const walkShot = async () => {
-    if (!cam.current) throw new Error('Camera is not ready yet.');
-    const pic = await cam.current.takePictureAsync({ quality: 0.5, shutterSound: false });
-    return pic.uri;
-  };
-
-  const handleWalk = (res) => {
-    const m = memory.current;
-    const now = Date.now();
-    const changed = res.key !== m.key;
-    if (changed || now - m.lastSpoken > REPEAT_MS[res.level]) {
-      if (res.level === 'stop') buzz.error();
-      else if (res.level === 'caution' && changed) buzz.warning();
-      // A new stop always cuts in; other updates wait for the current sentence unless something changed.
-      say(res.level === 'clear' && !changed ? 'Clear' : res.speak, { interrupt: changed || res.level === 'stop' });
-      m.lastSpoken = now;
-    }
-    m.key = res.key;
-  };
-
-  // Frames flow continuously: the next one is captured while the previous one is being analysed.
-  const loop = async () => {
-    let inFlight = null;
-    while (loopRef.current) {
-      try {
-        const uri = await walkShot();
-        if (inFlight) await inFlight;
-        if (!loopRef.current) break;
-        inFlight = walkFrame(uri)
-          .then((res) => {
-            if (!loopRef.current) return;
-            setWalk(res);
-            setError(null);
-            handleWalk(res);
-          })
-          .catch(async (e) => {
-            setError(e.message);
-            if (loopRef.current && Date.now() - memory.current.lastSpoken > 6000) {
-              say('Connection slow. Walk carefully.', { interrupt: false });
-              memory.current.lastSpoken = Date.now();
-            }
-            await wait(1500);
-          });
-      } catch (e) {
-        setError(e.message);
-        await wait(1000);
-      }
-    }
+    guide.pickSize();
   };
 
   const startLoop = () => {
-    if (!canCapture) return;
-    loopRef.current = true;
-    memory.current = { key: '', lastSpoken: 0 };
-    setWalk(null);
-    setLooping(true);
-    activateKeepAwakeAsync('vision').catch(() => {});
-    say('Walking guidance on. Hold the phone at chest height.');
-    setTimeout(loop, 800);
+    if (canCapture) guide.start();
   };
 
   const actions = useRef({});
@@ -256,11 +175,6 @@ export default function Vision() {
     const t = setTimeout(() => (task === 'walk' ? actions.current.startLoop() : actions.current.capture(task)), 500);
     return () => clearTimeout(t);
   }, [params.auto, params.task, params.t, focused, canCapture]);
-
-  useEffect(() => () => {
-    loopRef.current = false;
-    deactivateKeepAwake('vision').catch(() => {});
-  }, []);
 
   const changeMode = (m) => {
     stopLoop();
@@ -324,7 +238,7 @@ export default function Vision() {
               facing="back"
               enableTorch={torch}
               animateShutter={false}
-              pictureSize={continuous && pictureSize ? pictureSize : undefined}
+              pictureSize={continuous && guide.pictureSize ? guide.pictureSize : undefined}
               onCameraReady={onCameraReady}
             />
           )}
@@ -358,7 +272,7 @@ export default function Vision() {
 
       {continuous && walk && <WalkCard walk={walk} />}
 
-      {error && <Banner title="Something went wrong" text={error} />}
+      {(error || (looping && guide.error)) && <Banner title="Something went wrong" text={error || guide.error} />}
 
       {result && !continuous ? (
         <ResultView result={result} onClear={() => setResult(null)} />

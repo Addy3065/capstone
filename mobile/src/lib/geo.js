@@ -40,3 +40,24 @@ export function turnHint(rel) {
   if (a > 150) return 'behind you';
   return `${a < 60 ? 'slightly ' : ''}to your ${rel > 0 ? 'right' : 'left'}`;
 }
+
+// Shortest distance in metres from a point to a path of [lat, lng] pairs (flat-earth, fine at street scale).
+export function distanceToPath(p, path) {
+  if (!path?.length) return Infinity;
+  const kx = 111320 * Math.cos(rad(p.latitude));
+  const ky = 110540;
+  const xy = ([lat, lng]) => [(lng - p.longitude) * kx, (lat - p.latitude) * ky];
+  let best = Infinity;
+  for (let i = 0; i < path.length - 1; i += 1) {
+    const [ax, ay] = xy(path[i]);
+    const [bx, by] = xy(path[i + 1]);
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len = dx * dx + dy * dy;
+    const t = len ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len)) : 0;
+    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  return path.length === 1 ? Math.hypot(...xy(path[0])) : best;
+}
+
+export const spokenDuration = (s) => (s < 90 ? 'about a minute' : `about ${Math.round(s / 60)} minutes`);

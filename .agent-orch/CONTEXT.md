@@ -9,9 +9,13 @@ _Durable knowledge for every agent session: architecture, conventions, decisions
 - Live walking guidance: phone streams small frames (480px) back-to-back to `/api/vision/walk/` (glasses can send task=walk to `/api/device/frame/`). `core/walk.py`: yolo26n @416, ground-plane distance, body-width corridor, stop/caution/clear + step-left/right; ~0.1 s/frame. Only caution/stop changes are saved (≤1 per 10 s per user).
 - Footpath hazards: custom YOLO `backend/models/footpath.pt` (classes tactile_guide/warning, curb, stairs, pothole, open_drain, speed_bump, bollard, crosswalk), trained in Colab with `backend/training/footpath_colab.ipynb` (datasets + class mapping in `footpath_data.py`, ROBOFLOW_API_KEY in .env), uploaded by an admin to `POST /api/models/footpath/`; hot-reloaded on file change. Adds ~100 ms/frame. Without it, braille blocks fall back to `models/tactile.pt` or the yellow colour+texture detector.
 - App camera modes: Walk (live), Read, Money, Color, People. Find, Obstacles and Barcode were removed by the owner's request.
+- Navigation: `core/routing.py` proxies walking routes (OSRM foot, routing.openstreetmap.de) at `/api/route/?from=&to=` and place search (Nominatim) at `/api/places/search/?q=&near=`; no API key or map SDK. `app/guide.js` does turn-by-turn from GPS (pre-announce at 40 m, reroute when >30 m off path) and runs the camera hazard loop (`lib/useWalkGuide.js`, shared with Vision, `hazardsOnly` = silent while clear) the whole way.
+- Layout (owner's choice): page bar on top of the tab pages (custom, default tab bar hidden), voice command bar pinned at the bottom of every signed-in screen (`components/VoiceBar.js`, rendered once in root `_layout.js`). Home = SOS + Navigate, Walk, Read text, Where am I. SOS (countdown or active) = full black screen with red "SOS", double tap anywhere stops it.
+- Voice: whole-phrase page names ("home page", "settings", "safety page", "go back") switch pages; "navigate to X" tries saved places, then map search.
 
 ## Conventions
 - Speech: `say()` for content (own TTS, always heard), `sayUI()` for interface feedback (routes through TalkBack when it is on). Both in `mobile/src/lib/speech.js`.
+- Owner wants the app lean: reuse shared hooks/components, no extra deps or over-chatty speech.
 - Main screens use `BigAction` (ui.js): full-width, ≥88pt, one action per line. Palette in `lib/theme.js`: black/grey + single yellow accent; red/green/orange for meaning only.
 
 ## Decisions

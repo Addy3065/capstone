@@ -254,3 +254,37 @@ class FootpathTests(TestCase):
         c.force_authenticate(User.objects.create_superuser("a", password="x"))
         r = c.post("/api/models/footpath/", {"file": SimpleUploadedFile("best.pt", b"junk")}, format="multipart")
         self.assertEqual(r.status_code, 400)
+
+
+OSRM = {"code": "Ok", "routes": [{"distance": 120.4, "duration": 90, "geometry": {"coordinates": [[77.0, 28.0], [77.001, 28.0]]},
+        "legs": [{"steps": [
+            {"maneuver": {"type": "depart", "bearing_after": 90, "location": [77.0, 28.0]}, "name": "MG Road", "distance": 80},
+            {"maneuver": {"type": "turn", "modifier": "left", "location": [77.0008, 28.0]}, "name": "Park Lane", "distance": 40},
+            {"maneuver": {"type": "arrive", "modifier": "right", "location": [77.001, 28.0]}, "name": "", "distance": 0},
+        ]}]}]}
+
+
+class RouteTests(TestCase):
+    def setUp(self):
+        self.c = APIClient()
+        r = self.c.post("/api/auth/register/", {"username": "ravi", "password": "secret12"}, format="json")
+        self.c.credentials(HTTP_AUTHORIZATION=f"Token {r.data['token']}")
+
+    @patch("core.routing.requests.get")
+    def test_route_steps_are_spoken(self, get):
+        get.return_value.json.return_value = OSRM
+        r = self.c.get("/api/route/?from=28.0,77.0&to=28.0,77.001")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([s["text"] for s in r.data["steps"]],
+                         ["Head east on MG Road", "Turn left onto Park Lane", "You have arrived on your right"])
+        self.assertEqual(r.data["path"][0], [28.0, 77.0])
+
+    def test_route_needs_points(self):
+        self.assertEqual(self.c.get("/api/route/?from=abc").status_code, 400)
+
+    @patch("core.routing.requests.get")
+    def test_place_search(self, get):
+        get.return_value.json.return_value = [{"lat": "28.6", "lon": "77.2", "name": "India Gate", "display_name": "India Gate, Delhi"}]
+        r = self.c.get("/api/places/search/?q=india+gate&near=28.6,77.21")
+        self.assertEqual(r.data[0]["name"], "India Gate")
+        self.assertLess(r.data[0]["distance_m"], 2000)

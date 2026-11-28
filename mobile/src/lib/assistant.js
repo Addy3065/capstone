@@ -4,15 +4,15 @@ import { useCallback } from 'react';
 
 import { api } from './api';
 import { HELP } from './commands';
-import { describeHere } from './location';
+import { currentPosition, describeHere } from './location';
 import { useSafety } from './safety';
-import { say, stopSpeaking } from './speech';
+import { say, sayUI, stopSpeaking } from './speech';
 import { useApp } from './store';
 
 export function useAssistant() {
   const router = useRouter();
   const safety = useSafety();
-  const { settings, update } = useApp();
+  const { settings } = useApp();
 
   return useCallback(
     async (cmd) => {
@@ -30,20 +30,40 @@ export function useAssistant() {
         case 'vision':
           router.push(`/vision?task=${cmd.task}&auto=1&t=${Date.now()}`);
           break;
+        case 'page':
+          sayUI(cmd.name);
+          router.navigate(cmd.path);
+          break;
+        case 'back':
+          if (router.canGoBack()) router.back();
+          else router.navigate('/home');
+          break;
         case 'guide': {
-          const places = await api.get('/places/').catch(() => []);
           const want = (cmd.place || '').toLowerCase();
-          const hit = want && places.find((p) => p.name.toLowerCase().includes(want) || want.includes(p.name.toLowerCase()) || p.kind === want);
-          if (hit) router.push(`/guide?id=${hit.id}`);
-          else {
-            say(want ? `I could not find ${want} in your saved places.` : 'Which place? Opening your saved places.');
+          if (!want) {
+            say('Where to? Opening your places.');
+            router.push('/places');
+            break;
+          }
+          // A saved place wins; otherwise search the map near the user.
+          const places = await api.get('/places/').catch(() => []);
+          const hit = places.find((p) => p.name.toLowerCase().includes(want) || want.includes(p.name.toLowerCase()) || p.kind === want);
+          if (hit) {
+            router.push(`/guide?id=${hit.id}`);
+            break;
+          }
+          say(`Searching for ${want}`);
+          try {
+            const here = safety.position || (await currentPosition());
+            const [top] = await api.get(`/places/search/?q=${encodeURIComponent(want)}&near=${here.coords.latitude},${here.coords.longitude}`);
+            if (!top) throw new Error(`I could not find ${want} on the map.`);
+            router.push({ pathname: '/guide', params: { lat: top.latitude, lng: top.longitude, name: top.name, address: top.address } });
+          } catch (e) {
+            say(e.message);
             router.push('/places');
           }
           break;
         }
-        case 'places':
-          router.push('/places');
-          break;
         case 'where': {
           say('Finding your location');
           const devices = settings.mode === 'device' ? await api.get('/devices/').catch(() => []) : [];
@@ -68,6 +88,6 @@ export function useAssistant() {
           say(`Sorry, I did not understand "${cmd.text}". Say help to hear what I can do.`);
       }
     },
-    [router, safety, settings.mode, update],
+    [router, safety, settings.mode],
   );
 }

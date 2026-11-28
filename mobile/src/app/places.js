@@ -28,7 +28,28 @@ export default function Places() {
   const [kind, setKind] = useState('home');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [q, setQ] = useState('');
+  const [found, setFound] = useState(null);
+  const [searching, setSearching] = useState(false);
   const here = position?.coords;
+
+  const search = async () => {
+    if (q.trim().length < 2) return;
+    setSearching(true);
+    setError(null);
+    try {
+      const c = here || (await currentPosition()).coords;
+      const rows = await api.get(`/places/search/?q=${encodeURIComponent(q.trim())}&near=${c.latitude},${c.longitude}`);
+      setFound(rows);
+      say(rows.length ? `${rows.length} results. First: ${rows[0].name}, ${spokenDistance(rows[0].distance_m)} away.` : 'No places found');
+    } catch (e) {
+      setError(e.message);
+      say(e.message);
+    } finally {
+      setSearching(false);
+    }
+  };
+  const navigateTo = (p) => router.push({ pathname: '/guide', params: { lat: p.latitude, lng: p.longitude, name: p.name, address: p.address } });
 
   const load = useCallback(() => api.get('/places/').then(setPlaces).catch((e) => setError(e.message)), []);
   useFocusEffect(useCallback(() => { load(); }, [load]));
@@ -75,6 +96,21 @@ export default function Places() {
 
   return (
     <Screen padTop={false}>
+      <Card title="Go somewhere" icon="map-search" color={C.y}>
+        <Field label="Place, street or shop" value={q} onChangeText={setQ} placeholder="e.g. City Hospital" returnKeyType="search" onSubmitEditing={search} />
+        <Button label="Search" icon="magnify" onPress={search} loading={searching} />
+        {found?.map((p, i) => (
+          <Pressable key={`${p.latitude},${p.longitude}`} style={({ pressed }) => [st.result, i > 0 && st.sep, pressed && { opacity: 0.6 }]} onPress={() => navigateTo(p)}
+            accessibilityRole="button" accessibilityLabel={`${p.name}, ${spokenDistance(p.distance_m)} away. ${p.address}. Tap to navigate.`}>
+            <View style={{ flex: 1 }}>
+              <Text style={T.h2}>{p.name}</Text>
+              <Text style={T.mut} numberOfLines={1}>{p.address}</Text>
+            </View>
+            <Text style={{ color: C.fg, fontWeight: '700', fontSize: 16 }}>{formatDistance(p.distance_m)}</Text>
+          </Pressable>
+        ))}
+      </Card>
+
       <Card title="Save where I am" icon="map-marker-plus" color={C.green}>
         <Chips options={KINDS} value={kind} onChange={setKind} scroll />
         <Field label="Name (optional)" value={name} onChangeText={setName} placeholder="e.g. Grandma's house" />
@@ -95,7 +131,7 @@ export default function Places() {
             onPress={() => router.push(`/guide?id=${p.id}`)}
             onLongPress={() => remove(p)}
             accessibilityRole="button"
-            accessibilityLabel={`${p.name}${p.d != null ? `, ${spokenDistance(p.d)} ${compass(p.b)}` : ''}. Tap to start walking guide. Long press to delete.`}
+            accessibilityLabel={`${p.name}${p.d != null ? `, ${spokenDistance(p.d)} ${compass(p.b)}` : ''}. Tap for turn-by-turn directions. Long press to delete.`}
           >
             <View style={st.placeIcon}><Icon name={kindIcon(p.kind)} size={26} color={C.y} /></View>
             <View style={{ flex: 1 }}>
@@ -110,13 +146,15 @@ export default function Places() {
           </Pressable>
         ))
       ) : (
-        <Empty icon="map-marker-star" text="Save places you visit often. Then tap a place for spoken walking directions." />
+        <Empty icon="map-marker-star" text="Save places you visit often. Then tap a place for turn-by-turn walking directions." />
       )}
     </Screen>
   );
 }
 
 const st = StyleSheet.create({
+  result: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingVertical: 8 },
+  sep: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.border },
   place: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: C.card, borderRadius: 16, padding: 14, borderWidth: 1, borderColor: C.border },
   placeIcon: { width: 46, height: 46, borderRadius: 14, backgroundColor: '#2b2500', alignItems: 'center', justifyContent: 'center' },
 });
