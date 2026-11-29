@@ -4,9 +4,9 @@
 //   phone camera and the phone speaks the result. Otherwise it idles and checks /api/device/poll/ each second.
 // - Runs app commands: "vision" (Read / Money / Color / People with the glasses camera), "detect", "ocr",
 //   "led", "reboot".
-// - Gets its device key from the sensor board over the UART link (IO14 <- DevKit GPIO17).
+// - Gets its device key from the sensor board over the UART link (IO13 <- DevKit GPIO17).
 //
-// Wiring: 5V + GND from the supply, IO13 -> DevKit GPIO16, IO14 <- DevKit GPIO17. Nothing else.
+// Wiring: 5V + GND from the supply, IO13 <- DevKit GPIO17, IO14 -> DevKit GPIO16. Nothing else.
 // Library (Library Manager): "ArduinoJson" by Benoit Blanchon (v7). Partition: "Huge APP".
 
 #include "esp_camera.h"
@@ -27,7 +27,7 @@ const char* WIFI_2_PASS = "home-password";
 const char* SERVER      = "https://capstone.greygoose.baby";
 // -----------------------------------------------------------
 
-const int PIN_LINK_RX = 14, PIN_LINK_TX = 13;
+const int PIN_LINK_RX = 13, PIN_LINK_TX = 14;   // IO13 <- DevKit GPIO17 (TX), IO14 -> DevKit GPIO16 (RX)
 const int PIN_FLASH = 4;   // white flash LED
 const int PIN_RED = 33;    // small red LED on the back (on = LOW)
 
