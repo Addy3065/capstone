@@ -113,12 +113,56 @@ def known_faces(user):
 
 _walk_last = {}
 
+# Live glasses state per user, kept in memory (single gunicorn worker): the latest walk result from
+# the glasses camera and the latest LiDAR distance. The phone polls it via /api/device/live/ while
+# walking guidance runs; the camera only streams while someone is watching.
+_live = {}
+LIVE_FRESH_S = 3
+LIVE_WANTED_S = 6
+
+
+def _live_state(user):
+    return _live.setdefault(user.pk, {"walk": None, "walk_at": 0, "seq": 0, "dist": None, "dist_at": 0, "wanted": 0})
+
+
+def glasses_wanted(user):
+    return user is not None and time.monotonic() < _live_state(user)["wanted"]
+
+
+def glasses_live(user):
+    """Walk result from the glasses camera fused with the LiDAR distance, for the phone to speak."""
+    st = _live_state(user)
+    now = time.monotonic()
+    st["wanted"] = now + LIVE_WANTED_S
+    walk = st["walk"] if now - st["walk_at"] < LIVE_FRESH_S else None
+    dist = st["dist"] if now - st["dist_at"] < LIVE_FRESH_S else None
+    limit = user.profile.obstacle_alert_cm if hasattr(user, "profile") else settings.SAFETY["OBSTACLE_CM"]
+    out = {"seq": st["seq"], "camera": walk is not None, "distance_cm": dist, "level": "clear", "key": "clear",
+           "speak": "Path clear.", "hazard": False}
+    if walk:
+        out.update(level=walk["level"], key=walk["key"], speak=walk["summary"], hazard=walk["hazard"])
+    if dist is not None and 0 < dist <= limit:
+        level = "stop" if dist <= limit * 0.6 else "caution"
+        if out["level"] != "stop" or level == "stop":
+            ahead = [o for o in (walk or {}).get("objects", []) if o.get("in_path")]
+            name = min(ahead, key=lambda o: o["distance_m"])["label"] if ahead else ""
+            what = name.capitalize() if name else "Wall or obstacle"
+            meters = f"{dist / 100:.1f}".rstrip("0").rstrip(".")
+            speak = f"Stop. {what} {meters} meters ahead." if level == "stop" else f"{what} ahead, {meters} meters."
+            # Distance is bucketed into half meters so the key changes only when it really gets closer.
+            out.update(level=level, speak=speak, hazard=level == "stop",
+                       key=f"lidar|{level}|{name or 'wall'}|{int(dist // 50)}")
+    return out
+
 
 def run_walk(user, upload, source="phone", device=None):
     """One live walking-guidance frame. Kept light: the image is not stored, and only changes
     to a caution/stop state are saved to history (at most every 10 s per user)."""
     from .walk import walker
     out = walker.guide(load_image(upload, max_side=640))
+    if device is not None and user is not None:
+        st = _live_state(user)
+        st.update(walk=out, walk_at=time.monotonic(), seq=st["seq"] + 1)
     if user is not None and out["level"] != "clear":
         now = time.monotonic()
         last_key, last_at = _walk_last.get(user.pk, ("", 0))
@@ -174,11 +218,17 @@ def ingest_telemetry(device, data, ip=None):
     device.ip_address = ip
     device.save()
 
-    Telemetry.objects.create(
-        device=device, battery_percent=data.get("battery_percent"), battery_voltage=data.get("battery_voltage"),
-        distance_cm=data.get("distance_cm"), accel=data.get("accel"), gyro=data.get("gyro"), rails=data.get("rails"),
-        temperature_c=data.get("temperature_c"), cpu_load=data.get("cpu_load"),
-    )
+    if device.owner_id and data.get("distance_cm") is not None:
+        st = _live_state(device.owner)
+        st.update(dist=data["distance_cm"], dist_at=time.monotonic())
+
+    # The glasses post every second for live LiDAR; history only needs a row every 10 s.
+    if not Telemetry.objects.filter(device=device, created_at__gte=now - timedelta(seconds=10)).exists():
+        Telemetry.objects.create(
+            device=device, battery_percent=data.get("battery_percent"), battery_voltage=data.get("battery_voltage"),
+            distance_cm=data.get("distance_cm"), accel=data.get("accel"), gyro=data.get("gyro"),
+            rails=data.get("rails"), temperature_c=data.get("temperature_c"), cpu_load=data.get("cpu_load"),
+        )
 
     user = device.owner
     if user is None:

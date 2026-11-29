@@ -22,9 +22,8 @@ from .auth import DeviceKeyAuthentication, IsDevice
 from .cameras import CameraError, fetch_snapshot
 from .models import Device, DeviceCommand, Event, KnownPerson, Profile, SOSAlert, VisionResult, WifiCamera
 from .services import (
-    camera_vision, care_payload, device_settings, ingest_telemetry, pending_commands, record_event, run_vision,
-    run_walk,
-    sos_message, trigger_sos,
+    camera_vision, care_payload, device_settings, glasses_live, glasses_wanted, ingest_telemetry, pending_commands,
+    record_event, run_vision, run_walk, sos_message, trigger_sos,
 )
 from .routing import RoutingError, search_places, walking_route
 from .vision import VisionUnavailable, engine
@@ -487,10 +486,12 @@ class DeviceTelemetryView(DeviceAPIView):
     def post(self, request):
         ingest_telemetry(self.device, request.data, client_ip(request))
         owner = self.device.owner
+        # The sensor board sends skip_commands so it doesn't take commands meant for the camera board.
+        take = owner and not request.data.get("skip_commands")
         return Response({
             "paired": bool(owner),
             "pairing_code": self.device.pairing_code,
-            "commands": s.CommandSerializer(pending_commands(self.device), many=True).data if owner else [],
+            "commands": s.CommandSerializer(pending_commands(self.device), many=True).data if take else [],
             "settings": device_settings(self.device),
             "sos_active": bool(owner and owner.sos_alerts.filter(status="active").exists()),
         })
@@ -540,9 +541,12 @@ class DeviceFrameView(DeviceAPIView):
             return Response({"detail": "Send 'image' and task=walk|detect|ocr|scene."}, status=400)
         user = self.device.owner
         if task == "walk":
+            commands = s.CommandSerializer(pending_commands(self.device), many=True).data if user else []
+            if not glasses_wanted(user):  # nobody is walking with the glasses right now: skip the model
+                return Response({"stream": False, "commands": commands})
             out = run_walk(user, image, source="device", device=self.device)
-            return Response({"speak": out["summary"], "level": out["level"], "key": out["key"], "hazard": out["hazard"],
-                             "objects": out["objects"], "tactile": out["tactile"], "latency_ms": out["latency_ms"]})
+            return Response({"stream": True, "commands": commands, "speak": out["summary"], "level": out["level"],
+                             "key": out["key"], "hazard": out["hazard"], "latency_ms": out["latency_ms"]})
         try:
             result, out = run_vision(user, image, task, source="device", device=self.device)
         except VisionUnavailable as exc:
@@ -555,6 +559,23 @@ class DeviceFrameView(DeviceAPIView):
             "text": out.get("text", ""),
             "latency_ms": out["latency_ms"],
         })
+
+
+class DevicePollView(DeviceAPIView):
+    """Camera board, while idle: should it stream walk frames, and any commands for it."""
+    def get(self, request):
+        user = self.device.owner
+        return Response({
+            "paired": bool(user),
+            "stream": glasses_wanted(user),
+            "commands": s.CommandSerializer(pending_commands(self.device), many=True).data if user else [],
+        })
+
+
+@api_view(["GET"])
+def device_live(request):
+    """Phone, during walking guidance with glasses: latest camera result fused with the LiDAR."""
+    return Response(glasses_live(request.user))
 
 
 class DeviceCommandView(DeviceAPIView):

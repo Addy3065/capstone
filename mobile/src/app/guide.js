@@ -26,7 +26,7 @@ export default function Guide() {
   const params = useLocalSearchParams();
   const router = useRouter();
   const [permission, requestPermission] = useCameraPermissions();
-  const { cam, walk, looping, start, stop, pictureSize, pickSize } = useWalkGuide({ hazardsOnly: true });
+  const { cam, walk, looping, start, stop, pictureSize, pickSize, source } = useWalkGuide({ hazardsOnly: true });
   const [saved, setSaved] = useState(null);
   const [pos, setPos] = useState(null);
   const [route, setRoute] = useState(null);
@@ -182,7 +182,7 @@ export default function Guide() {
 
       {permission?.granted ? (
         <View style={[st.cam, looping && level && { borderColor: levelColor(level) }]}>
-          {focused && !arrived && !sos && (
+          {focused && !arrived && !sos && !(looping && source === 'glasses') && (
             <CameraView
               ref={cam}
               style={StyleSheet.absoluteFill}
@@ -193,7 +193,7 @@ export default function Guide() {
             />
           )}
           <View style={[st.badge, level && { backgroundColor: levelColor(level) }]} accessible accessibilityLiveRegion="polite" accessibilityLabel={walk?.speak || 'Hazard guidance starting'}>
-            <Text style={[st.badgeText, !level && { color: C.fg }]}>{looping ? (level ? LEVEL[level] : 'Watching the path') : camReady ? 'Hazard guidance paused' : 'Camera starting'}</Text>
+            <Text style={[st.badgeText, !level && { color: C.fg }]}>{looping ? (level ? LEVEL[level] : source === 'glasses' ? 'Watching with glasses' : 'Watching the path') : camReady ? 'Hazard guidance paused' : 'Camera starting'}</Text>
           </View>
         </View>
       ) : (

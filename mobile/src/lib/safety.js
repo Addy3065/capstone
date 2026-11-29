@@ -20,9 +20,15 @@ export const quietDeviceVision = (ms = 30000) => {
   quietUntil = Date.now() + ms;
 };
 
+// While walking guidance runs on the glasses feed, it already speaks camera and LiDAR hazards live,
+// so the slower event feed stays quiet about them.
+let glassesGuide = false;
+export const setGlassesGuide = (on) => {
+  glassesGuide = on;
+};
+
 const DEVICE_ANNOUNCE = {
   obstacle: (e) => [e.message, buzz.warning],
-  fall: () => ['Your glasses detected a fall. They will send an alert unless you press a button on the glasses.', buzz.error],
   sos: (e) => [e.message, buzz.error],
   detection: (e) => [e.message, buzz.tap],
   ocr: (e) => [e.message, buzz.tap],
@@ -209,6 +215,11 @@ export function SafetyProvider({ children }) {
     );
   }, [s.token, s.trackLocation]);
 
+  const fallRef = useRef({});
+  useEffect(() => {
+    fallRef.current = { on: s.fallDetection, start: startCountdown };
+  });
+
   useEffect(() => {
     if (!s.token) return undefined;
     let alive = true;
@@ -225,7 +236,12 @@ export function SafetyProvider({ children }) {
         if (!alive || !events?.length) return;
         lastEventId.current = events[events.length - 1].id;
         if (events.some((e) => e.kind === 'sos')) refreshSOS();
-        const device = events.filter((e) => e.source === 'device' || e.source === 'camera');
+        // A fall seen by the glasses starts the same countdown as a phone fall; the phone sends the SOS.
+        if (fallRef.current.on && events.some((e) => e.kind === 'fall' && e.source === 'device')) {
+          fallRef.current.start('fall', 'Fall detected by your glasses');
+        }
+        const device = events.filter((e) => e.source === 'device' || e.source === 'camera')
+          .filter((e) => !(glassesGuide && (e.kind === 'obstacle' || e.kind === 'detection')));
         if (s.announceDeviceEvents && device.length) {
           const e = device.find((x) => x.severity === 'critical') || device[device.length - 1];
           const handler = DEVICE_ANNOUNCE[e.kind];

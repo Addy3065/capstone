@@ -109,6 +109,35 @@ class FlowTests(TestCase):
         self.assertGreater(len(since), 4)
         self.assertEqual(Device.objects.get().owner.username, "asha")
 
+    def test_glasses_live_walk_and_lidar(self):
+        from .services import _live
+        _live.clear()
+        dev = APIClient()
+        r = dev.post("/api/device/register/", {"device_id": "esp32-glasses"}, format="json")
+        dev.credentials(HTTP_X_DEVICE_KEY=r.data["api_key"])
+        self.c.post("/api/devices/pair/", {"pairing_code": r.data["pairing_code"]}, format="json")
+        # Nobody watching: the camera board is told to idle and the model doesn't run.
+        self.assertFalse(dev.get("/api/device/poll/").data["stream"])
+        r = dev.post("/api/device/frame/", {"image": jpeg(), "task": "walk"}, format="multipart")
+        self.assertFalse(r.data["stream"])
+        self.assertFalse(self.c.get("/api/device/live/").data["camera"])
+        self.assertTrue(dev.get("/api/device/poll/").data["stream"])
+        walk = {"level": "caution", "summary": "Chair ahead, 2 meters. Keep left.", "key": "caution|chair|left",
+                "hazard": False, "objects": [{"label": "chair", "distance_m": 2.0, "in_path": True}],
+                "latency_ms": 9, "width": 64, "height": 48, "tactile": None}
+        with patch("core.walk.walker.guide", return_value=walk):
+            r = dev.post("/api/device/frame/", {"image": jpeg(), "task": "walk"}, format="multipart")
+        self.assertTrue(r.data["stream"])
+        live = self.c.get("/api/device/live/").data
+        self.assertEqual((live["level"], live["speak"]), ("caution", walk["summary"]))
+        r = dev.post("/api/device/telemetry/", {"distance_cm": 50, "skip_commands": True}, format="json")
+        self.assertEqual(r.data["commands"], [])  # commands are left for the camera board
+        live = self.c.get("/api/device/live/").data
+        self.assertEqual((live["level"], live["speak"]), ("stop", "Stop. Chair 0.5 meters ahead."))
+        self.c.post(f"/api/devices/{Device.objects.get().pk}/commands/", {"command": "beep"}, format="json")
+        dev.post("/api/device/telemetry/", {"skip_commands": True}, format="json")
+        self.assertEqual(dev.get("/api/device/poll/").data["commands"][0]["command"], "beep")
+
     @patch("core.services.engine.run", return_value=FAKE)
     def test_vision_base64_and_places(self, _):
         b64 = base64.b64encode(jpeg().read()).decode()

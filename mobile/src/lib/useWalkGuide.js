@@ -1,16 +1,19 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { useSafety } from './safety';
+import { api } from './api';
+import { setGlassesGuide, useSafety } from './safety';
 import { buzz, say, stopSpeaking } from './speech';
+import { useApp } from './store';
 import { walkFrame } from './vision';
 
 // How often an unchanged instruction is repeated while walking.
 const REPEAT_MS = { stop: 3000, caution: 6000, clear: 15000 };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Live footpath guidance from the phone camera: frames flow back-to-back to /vision/walk/ and the
-// result is spoken. `hazardsOnly` (used during route navigation) keeps quiet while the path is clear,
+// Live footpath guidance. Phone camera: frames flow back-to-back to /vision/walk/. Glasses (Glasses
+// mode and online): the ESP32-CAM streams to the server and the phone polls /device/live/, which
+// fuses the camera result with the LiDAR distance. Either way the result is spoken the same way. `hazardsOnly` (used during route navigation) keeps quiet while the path is clear,
 // so turn-by-turn directions are not drowned out.
 export function useWalkGuide({ hazardsOnly = false } = {}) {
   const cam = useRef(null);
@@ -21,7 +24,10 @@ export function useWalkGuide({ hazardsOnly = false } = {}) {
   const [error, setError] = useState(null);
   const [pictureSize, setPictureSize] = useState(undefined);
   const { sos } = useSafety();
+  const { settings } = useApp();
   const resumeAfterSOS = useRef(false);
+  const [source, setSource] = useState('phone');
+  const sourceRef = useRef('phone');
 
   const handle = (res) => {
     const m = memory.current;
@@ -76,26 +82,61 @@ export function useWalkGuide({ hazardsOnly = false } = {}) {
     }
   };
 
+  const glassesLoop = async () => {
+    let lastFeed = Date.now();
+    while (running.current) {
+      try {
+        const res = await api.get('/device/live/', { timeout: 4000, retries: 0 });
+        if (!running.current) break;
+        if (res.camera || res.distance_cm != null) {
+          lastFeed = Date.now();
+          setWalk(res);
+          setError(null);
+          handle(res);
+        } else if (Date.now() - lastFeed > 8000) {
+          setError('The glasses are not sending anything.');
+          say('Glasses camera is not sending. Check the glasses.', { interrupt: false });
+          lastFeed = Date.now();
+        }
+      } catch (e) {
+        setError(e.message);
+      }
+      await wait(400);
+    }
+  };
+
   const loopRef = useRef(null);
   useEffect(() => {
-    loopRef.current = loop;
+    loopRef.current = { phone: loop, glasses: glassesLoop };
   });
 
-  const start = useCallback((announce = 'Walking guidance on. Hold the phone at chest height.') => {
+  const start = useCallback(async (announce = 'default') => {
     if (running.current) return;
     running.current = true;
     memory.current = { key: '', level: 'clear', lastSpoken: 0 };
     setWalk(null);
     setLooping(true);
     activateKeepAwakeAsync('walk').catch(() => {});
-    if (announce) say(announce);
-    setTimeout(() => loopRef.current(), 800);
-  }, []);
+    let glasses = false;
+    if (settings.mode === 'device') {
+      const devices = await api.get('/devices/').catch(() => []);
+      glasses = !!devices?.[0]?.is_online;
+    }
+    if (!running.current) return;
+    sourceRef.current = glasses ? 'glasses' : 'phone';
+    setSource(sourceRef.current);
+    setGlassesGuide(glasses);
+    if (announce === 'default') {
+      say(glasses ? 'Walking guidance on, using your glasses.' : 'Walking guidance on. Hold the phone at chest height.');
+    } else if (announce) say(announce);
+    setTimeout(() => loopRef.current[sourceRef.current](), glasses ? 0 : 800);
+  }, [settings.mode]);
 
   const stop = useCallback((announce) => {
     if (!running.current) return;
     running.current = false;
     setLooping(false);
+    setGlassesGuide(false);
     deactivateKeepAwake('walk').catch(() => {});
     stopSpeaking();
     if (announce) say(announce);
@@ -113,6 +154,7 @@ export function useWalkGuide({ hazardsOnly = false } = {}) {
   }, [sos, start, stop]);
 
   useEffect(() => () => {
+    if (running.current) setGlassesGuide(false);
     running.current = false;
     deactivateKeepAwake('walk').catch(() => {});
   }, []);
@@ -132,5 +174,5 @@ export function useWalkGuide({ hazardsOnly = false } = {}) {
     }
   }, [pictureSize]);
 
-  return { cam, walk, setWalk, looping, error, start, stop, pictureSize, pickSize };
+  return { cam, walk, setWalk, looping, error, start, stop, pictureSize, pickSize, source };
 }

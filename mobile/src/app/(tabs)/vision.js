@@ -68,6 +68,7 @@ export default function Vision() {
   const glassesOk = settings.mode === 'device' && device?.is_online;
   const source = continuous ? 'phone' : wifi ? 'wifi' : settings.cameraSource === 'glasses' && glassesOk ? 'glasses' : 'phone';
   const canCapture = source !== 'phone' || ready;
+  const glassesWalk = continuous && looping && guide.source === 'glasses';
 
   const stopLoop = guide.stop;
 
@@ -234,7 +235,7 @@ export default function Vision() {
 
       {source === 'phone' && granted && (
         <Pressable style={[st.camWrap, looping && { borderColor: levelColor(walk?.level) }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`Phone camera. ${mainLabel}`}>
-          {live && (
+          {live && !glassesWalk && (
             <CameraView
               ref={cam}
               style={StyleSheet.absoluteFill}
@@ -245,7 +246,8 @@ export default function Vision() {
               onCameraReady={onCameraReady}
             />
           )}
-          <CamOverlay busy={busy} looping={looping} walk={looping ? walk : null} torch={torch} onTorch={() => setTorch((t) => !t)} />
+          {glassesWalk && <Text style={st.glassesNote}>Using the glasses camera</Text>}
+          <CamOverlay busy={busy} looping={looping} walk={looping ? walk : null} torch={torch} onTorch={glassesWalk ? null : () => setTorch((t) => !t)} />
           {!ready && live && <ActivityIndicator style={StyleSheet.absoluteFill} color={C.y} />}
         </Pressable>
       )}
@@ -393,6 +395,7 @@ function ResultView({ result, onClear }) {
 }
 
 const st = StyleSheet.create({
+  glassesNote: { position: 'absolute', left: 16, bottom: 16, color: C.mut, fontSize: 17 },
   camWrap: { height: 400, borderRadius: 22, overflow: 'hidden', backgroundColor: '#000', borderWidth: 3, borderColor: C.border },
   camTop: { position: 'absolute', top: 12, left: 12, right: 12, flexDirection: 'row', alignItems: 'center' },
   camBadge: { backgroundColor: C.y, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 6, flexDirection: 'row', gap: 6, alignItems: 'center', maxWidth: '75%' },

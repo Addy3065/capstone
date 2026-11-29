@@ -144,7 +144,7 @@ export default function DeviceScreen() {
               : null}
           </Card>
 
-          <Card title="Obstacle sensor (HC-SR04)" icon="signal-distance-variant" color={distColor}>
+          <Card title="LiDAR distance (VL53L0X)" icon="signal-distance-variant" color={distColor}>
             <Text style={[T.big, { color: distColor }]} accessibilityLabel={`Obstacle distance ${dist == null ? 'unknown' : `${Math.round(dist)} centimeters`}`}>
               {dist == null ? '–' : `${Math.round(dist)} cm`}
             </Text>
