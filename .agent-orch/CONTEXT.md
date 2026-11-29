@@ -14,6 +14,8 @@ _Durable knowledge for every agent session: architecture, conventions, decisions
 - Layout (owner's choice): page bar on top of the tab pages (custom, default tab bar hidden), voice command bar pinned at the bottom of every signed-in screen (`components/VoiceBar.js`, rendered once in root `_layout.js`). Home = SOS + Navigate, Walk, Read text, Where am I. SOS (countdown or active) = full black screen with red "SOS", double tap anywhere stops it.
 - Voice: whole-phrase page names ("home page", "settings", "safety page", "go back") switch pages; "navigate to X" tries saved places, then map search.
 
+- Glasses wiring (given to owner): ESP32-CAM (AI-Thinker) streams video on its own WiFi; separate ESP32 DevKit reads VL53L0X (0x29) + MPU6050 (0x68, AD0=GND) on one I2C bus SDA=21 SCL=22, 3V3; VL53 XSHUT=19, VL53 GPIO1=18, MPU INT=23; ESP32 UART2 TX17->CAM GPIO13, RX16<-CAM GPIO14 (spare link). Shared 5V/2A supply, common GND.
+
 ## Conventions
 - Speech: `say()` for content (own TTS, always heard), `sayUI()` for interface feedback (routes through TalkBack when it is on). Both in `mobile/src/lib/speech.js`.
 - Owner wants the app lean: reuse shared hooks/components, no extra deps or over-chatty speech.
