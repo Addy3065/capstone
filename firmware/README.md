@@ -1,6 +1,10 @@
 # Glasses firmware
 
-Two Arduino sketches, one per board. Set the WiFi names/passwords at the top of **both**.
+**Single-board option (simplest):** `glasses_onboard/` runs camera + LiDAR + MPU6050 on the ESP32-CAM alone
+(board "AI Thinker ESP32-CAM", partition "Huge APP", libraries VL53L0X + ArduinoJson 7). Sensors share I2C on
+IO14 (SDA) / IO15 (SCL), VL53 XSHUT on IO13, power from CAM 3V3; no DevKit. Wiring is in the sketch header.
+
+**Two-board option:** two Arduino sketches, one per board. Set the WiFi names/passwords at the top of **both**.
 
 | Sketch | Board (Arduino IDE) | Libraries |
 |---|---|---|

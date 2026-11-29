@@ -15,6 +15,7 @@ _Durable knowledge for every agent session: architecture, conventions, decisions
 - Voice: whole-phrase page names ("home page", "settings", "safety page", "go back") switch pages; "navigate to X" tries saved places, then map search.
 
 - Glasses firmware in `firmware/` (README there). Sensor board registers + pairs and hands the key to the CAM over UART; CAM streams walk frames only while the phone polls `/api/device/live/` (in-memory `_live` in services.py fuses latest glasses walk result with LiDAR distance; needs the single gunicorn worker). `useWalkGuide` switches to that feed in Glasses mode when the glasses are online. A device `fall` event starts the phone SOS countdown.
+- Single-board firmware `firmware/glasses_onboard/` (owner asked for one .ino): ESP32-CAM does camera + sensors itself, I2C SDA=IO14 SCL=IO15, XSHUT=IO13, camera SCCB on I2C port 1. Same endpoints as the two-board pair.
 - Glasses wiring (given to owner): ESP32-CAM (AI-Thinker) streams video on its own WiFi; separate ESP32 DevKit reads VL53L0X (0x29) + MPU6050 (0x68, AD0=GND) on one I2C bus SDA=21 SCL=22, 3V3; VL53 XSHUT=19, VL53 GPIO1=18, MPU INT=23; ESP32 UART2 TX17->CAM GPIO13, RX16<-CAM GPIO14 (spare link). Shared 5V/2A supply, common GND.
 
 ## Conventions
