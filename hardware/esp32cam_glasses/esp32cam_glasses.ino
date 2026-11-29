@@ -1,14 +1,12 @@
 /*
-  Smart glasses firmware for the AI-Thinker ESP32-CAM.
+  ESP32-CAM glasses: streams camera footage to the cloud.
 
-  Streams camera frames to the backend's walking guidance
-  (POST /api/device/frame/ task=walk) and checks in every few seconds for
-  pairing and commands. Results (stop / caution / clear) are saved as events
-  that the phone app speaks.
+  Takes a photo back-to-back and uploads each one to
+  POST /api/device/frame/ (task=walk). The server analyses it and the
+  phone app speaks any danger.
 
-  Arduino IDE: board "AI Thinker ESP32-CAM" (esp32 core 2.x or 3.x),
-  Partition scheme "Huge APP", library "ArduinoJson" (v7).
-  Edit config.h first.
+  Arduino IDE: board "AI Thinker ESP32-CAM", Partition scheme "Huge APP",
+  library "ArduinoJson" (v7). Edit config.h first.
 */
 #include "esp_camera.h"
 #include <WiFi.h>
@@ -39,16 +37,16 @@
 #define HREF_GPIO_NUM 23
 #define PCLK_GPIO_NUM 22
 #define LED_STATUS 33  // small red LED on the back, active LOW
-#define LED_FLASH 4    // bright white flash LED
+#define LED_FLASH 4    // bright white flash LED, kept off
 
 static const char *BOUNDARY = "----glassesframe7d1";
 
 WiFiMulti wifiMulti;
 WiFiClientSecure tls;
 Preferences prefs;
-String apiKey, deviceId, lastLevel;
+String apiKey, deviceId;
 bool paired = false;
-uint32_t lastTelemetry = 0, frames = 0, lastFpsAt = 0;
+uint32_t lastCheck = 0, frames = 0, lastFpsAt = 0;
 
 void statusLed(bool on) { digitalWrite(LED_STATUS, on ? LOW : HIGH); }
 
@@ -66,15 +64,10 @@ bool initCamera() {
   c.pixel_format = PIXFORMAT_JPEG;
   c.frame_size = FRAME_SIZE;
   c.jpeg_quality = JPEG_QUALITY;
-  if (psramFound()) {
-    c.fb_count = 2;
-    c.fb_location = CAMERA_FB_IN_PSRAM;
-    c.grab_mode = CAMERA_GRAB_LATEST;  // always send the newest frame
-  } else {
-    c.fb_count = 1;
-    c.fb_location = CAMERA_FB_IN_DRAM;
-    c.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
-  }
+  bool psram = psramFound();
+  c.fb_count = psram ? 2 : 1;
+  c.fb_location = psram ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
+  c.grab_mode = psram ? CAMERA_GRAB_LATEST : CAMERA_GRAB_WHEN_EMPTY;  // always send the newest frame
   esp_err_t err = esp_camera_init(&c);
   if (err != ESP_OK) {
     Serial.printf("Camera init failed (0x%x). Check the ribbon cable and power.\n", err);
@@ -86,184 +79,92 @@ bool initCamera() {
   return true;
 }
 
-void beginRequest(HTTPClient &http, const String &path) {
+void beginRequest(HTTPClient &http, const char *path) {
   http.begin(tls, String(SERVER_URL) + path);
-  http.setReuse(true);  // keep the TLS connection open between frames
+  http.setReuse(true);  // keep the HTTPS connection open between frames
   http.setTimeout(10000);
   if (apiKey.length()) http.addHeader("X-Device-Key", apiKey);
 }
 
-int postJson(const String &path, JsonDocument &doc, String &resp) {
-  String body;
-  serializeJson(doc, body);
-  HTTPClient http;
-  beginRequest(http, path);
-  http.addHeader("Content-Type", "application/json");
-  int code = http.POST(body);
-  resp = code > 0 ? http.getString() : "";
-  http.end();
-  return code;
-}
-
-int postFrame(camera_fb_t *fb, const char *task, String &resp) {
-  String head = String("--") + BOUNDARY + "\r\nContent-Disposition: form-data; name=\"task\"\r\n\r\n" + task +
-                "\r\n--" + BOUNDARY +
-                "\r\nContent-Disposition: form-data; name=\"image\"; filename=\"frame.jpg\"\r\n"
-                "Content-Type: image/jpeg\r\n\r\n";
-  String tail = String("\r\n--") + BOUNDARY + "--\r\n";
-  size_t len = head.length() + fb->len + tail.length();
-  uint8_t *body = (uint8_t *)(psramFound() ? ps_malloc(len) : malloc(len));
-  if (!body) return -1;
-  memcpy(body, head.c_str(), head.length());
-  memcpy(body + head.length(), fb->buf, fb->len);
-  memcpy(body + head.length() + fb->len, tail.c_str(), tail.length());
-
-  HTTPClient http;
-  beginRequest(http, "/api/device/frame/");
-  http.addHeader("Content-Type", String("multipart/form-data; boundary=") + BOUNDARY);
-  int code = http.POST(body, len);
-  resp = code > 0 ? http.getString() : "";
-  http.end();
-  free(body);
-  return code;
-}
-
-void forgetKey() {
-  apiKey = "";
-  prefs.remove("key");
-}
-
-void showPairing(const char *code) {
-  if (code && *code) {
-    Serial.println();
-    Serial.println("=====================================");
-    Serial.printf("  PAIRING CODE: %s\n", code);
-    Serial.println("  App > Device tab > enter this code");
-    Serial.println("=====================================");
-  }
-}
-
-bool registerDevice() {
+// Registers the camera with the server (gets its key) and reports whether
+// it has been paired to a user in the app yet.
+bool checkIn() {
+  lastCheck = millis();
   JsonDocument d;
   d["device_id"] = deviceId;
   d["name"] = DEVICE_NAME;
   d["firmware"] = FW_VERSION;
   d["capabilities"]["camera"] = true;
-  d["capabilities"]["walk"] = true;
-  d["capabilities"]["speaker"] = false;
-  String resp;
-  int code = postJson("/api/device/register/", d, resp);
-  if (code == 401 || code == 403) {  // saved key no longer valid
-    forgetKey();
-    code = postJson("/api/device/register/", d, resp);
-  }
-  if (code == 409) {
-    Serial.println("This device id is already registered but its key was lost.");
-    Serial.println("Remove the glasses in the app (Device > Unpair) or Django admin, then reset.");
+  String body;
+  serializeJson(d, body);
+
+  HTTPClient http;
+  beginRequest(http, "/api/device/register/");
+  http.addHeader("Content-Type", "application/json");
+  int code = http.POST(body);
+  String resp = code > 0 ? http.getString() : "";
+  http.end();
+
+  if (code == 401 || code == 403) {  // saved key no longer valid: start over
+    apiKey = "";
+    prefs.remove("key");
     return false;
   }
-  if (code != 200) {
-    Serial.printf("Register failed: HTTP %d %s\n", code, resp.c_str());
+  if (code == 409) {
+    Serial.println("Already registered with a lost key. Unpair the glasses in the app, then press RST.");
     return false;
   }
   JsonDocument r;
-  if (deserializeJson(r, resp)) return false;
+  if (code != 200 || deserializeJson(r, resp)) {
+    Serial.printf("Server check-in failed: HTTP %d\n", code);
+    return false;
+  }
   apiKey = r["api_key"].as<String>();
   prefs.putString("key", apiKey);
   paired = r["paired"] | false;
-  Serial.printf("Registered as %s (%s)\n", deviceId.c_str(), paired ? "paired" : "not paired yet");
-  if (!paired) showPairing(r["pairing_code"]);
+  if (!paired) {
+    Serial.println("\n=====================================");
+    Serial.printf("  PAIRING CODE: %s\n", (const char *)(r["pairing_code"] | ""));
+    Serial.println("  App > Device tab > enter this code");
+    Serial.println("=====================================");
+  }
   return true;
 }
 
-void reportCommand(int id, const char *status, JsonDocument &result) {
-  JsonDocument d;
-  d["status"] = status;
-  d["result"] = result;
-  String resp;
-  postJson(String("/api/device/commands/") + id + "/", d, resp);
-}
-
-void runCommand(JsonObject c) {
-  int id = c["id"];
-  String cmd = c["command"].as<String>();
-  JsonDocument result;
-  Serial.printf("Command: %s\n", cmd.c_str());
-
-  if (cmd == "detect" || cmd == "ocr" || cmd == "vision") {
-    String task = cmd == "vision" ? String(c["payload"]["task"] | "scene") : cmd;
-    camera_fb_t *fb = esp_camera_fb_get();
-    if (!fb) { result["error"] = "camera"; reportCommand(id, "failed", result); return; }
-    String resp;
-    int code = postFrame(fb, task.c_str(), resp);
-    esp_camera_fb_return(fb);
-    JsonDocument r;
-    if (code == 200 && !deserializeJson(r, resp)) {
-      result["speak"] = r["speak"];
-      reportCommand(id, "done", result);
-    } else {
-      result["error"] = String("HTTP ") + code;
-      reportCommand(id, "failed", result);
-    }
-  } else if (cmd == "led") {
-    bool on = c["payload"]["on"] | false;
-    digitalWrite(LED_FLASH, on ? HIGH : LOW);
-    reportCommand(id, "done", result);
-  } else if (cmd == "reboot") {
-    reportCommand(id, "done", result);
-    delay(300);
-    ESP.restart();
-  } else if (cmd == "sos_clear") {
-    reportCommand(id, "done", result);
-  } else {  // speak, beep: no speaker on the ESP32-CAM, the phone speaks instead
-    result["error"] = "not supported on ESP32-CAM";
-    reportCommand(id, "failed", result);
-  }
-}
-
-void telemetry() {
-  lastTelemetry = millis();
-  JsonDocument d;
-  d["firmware"] = FW_VERSION;
-  d["temperature_c"] = temperatureRead();
-  d["gps"]["fix"] = false;
-  String resp;
-  int code = postJson("/api/device/telemetry/", d, resp);
-  if (code == 401 || code == 403) { forgetKey(); return; }
-  if (code != 200) { Serial.printf("Telemetry failed: HTTP %d\n", code); return; }
-  JsonDocument r;
-  if (deserializeJson(r, resp)) return;
-  bool nowPaired = r["paired"] | false;
-  if (nowPaired && !paired) Serial.println("Paired. Starting walking guidance.");
-  paired = nowPaired;
-  if (!paired) showPairing(r["pairing_code"]);
-  for (JsonObject c : r["commands"].as<JsonArray>()) runCommand(c);
-}
-
-void walkFrame() {
+void sendFrame() {
   camera_fb_t *fb = esp_camera_fb_get();
   if (!fb) { Serial.println("Camera capture failed"); delay(200); return; }
-  String resp;
-  int code = postFrame(fb, "walk", resp);
+
+  String head = String("--") + BOUNDARY + "\r\nContent-Disposition: form-data; name=\"task\"\r\n\r\nwalk\r\n--" +
+                BOUNDARY + "\r\nContent-Disposition: form-data; name=\"image\"; filename=\"frame.jpg\"\r\n"
+                "Content-Type: image/jpeg\r\n\r\n";
+  String tail = String("\r\n--") + BOUNDARY + "--\r\n";
+  size_t len = head.length() + fb->len + tail.length();
+  uint8_t *body = (uint8_t *)(psramFound() ? ps_malloc(len) : malloc(len));
+  if (!body) { esp_camera_fb_return(fb); return; }
+  memcpy(body, head.c_str(), head.length());
+  memcpy(body + head.length(), fb->buf, fb->len);
+  memcpy(body + head.length() + fb->len, tail.c_str(), tail.length());
   esp_camera_fb_return(fb);
 
-  if (code == 401 || code == 403) { forgetKey(); return; }
-  if (code != 200) {
-    Serial.printf("Frame failed: HTTP %d\n", code);
-    tls.stop();  // drop a broken connection, reconnect next time
+  HTTPClient http;
+  beginRequest(http, "/api/device/frame/");
+  http.addHeader("Content-Type", String("multipart/form-data; boundary=") + BOUNDARY);
+  int code = http.POST(body, len);
+  if (code > 0) http.getString();  // read the reply so the connection can be reused
+  http.end();
+  free(body);
+
+  if (code == 200) {
+    frames++;
+  } else {
+    Serial.printf("Upload failed: HTTP %d\n", code);
+    if (code == 401 || code == 403 || code == 409) paired = false;  // re-check pairing
+    tls.stop();
     delay(1000);
-    return;
-  }
-  frames++;
-  JsonDocument r;
-  if (deserializeJson(r, resp)) return;
-  String level = r["level"] | "clear";
-  if (level != lastLevel) {
-    Serial.printf("[%s] %s\n", level.c_str(), (const char *)(r["speak"] | ""));
-    lastLevel = level;
   }
   if (millis() - lastFpsAt > 10000) {
-    Serial.printf("%.1f frames/s, server %d ms\n", frames * 1000.0 / (millis() - lastFpsAt), (int)(r["latency_ms"] | 0));
+    Serial.printf("Sending %.1f frames/s\n", frames * 1000.0 / (millis() - lastFpsAt));
     frames = 0;
     lastFpsAt = millis();
   }
@@ -275,7 +176,7 @@ void setup() {
   pinMode(LED_FLASH, OUTPUT);
   digitalWrite(LED_FLASH, LOW);
   statusLed(false);
-  Serial.println("\nSmart glasses " FW_VERSION);
+  Serial.println("\nESP32-CAM glasses " FW_VERSION);
 
   if (!initCamera()) {
     delay(3000);
@@ -287,7 +188,6 @@ void setup() {
   char id[32];
   snprintf(id, sizeof id, "esp32cam-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   deviceId = id;
-
   prefs.begin("glasses", false);
   apiKey = prefs.getString("key", "");
 
@@ -295,7 +195,7 @@ void setup() {
   WiFi.setSleep(false);  // lower latency
   wifiMulti.addAP(WIFI_SSID_1, WIFI_PASS_1);
   if (strlen(WIFI_SSID_2)) wifiMulti.addAP(WIFI_SSID_2, WIFI_PASS_2);
-  tls.setInsecure();  // HTTPS without a pinned certificate
+  tls.setInsecure();  // HTTPS without pinning the server certificate
   lastFpsAt = millis();
 }
 
@@ -306,16 +206,12 @@ void loop() {
     delay(500);
     return;
   }
-  if (!apiKey.length() && !registerDevice()) {
-    delay(5000);
-    return;
-  }
-  if (!lastTelemetry || millis() - lastTelemetry > TELEMETRY_MS) telemetry();
   if (!paired) {
-    statusLed(millis() / 1000 % 2);  // slow blink: waiting for pairing
+    statusLed(millis() / 1000 % 2);  // slow blink: waiting to be paired
+    if (!lastCheck || millis() - lastCheck > 10000) checkIn();
     delay(200);
     return;
   }
   statusLed(true);  // solid: streaming
-  walkFrame();
+  sendFrame();
 }

@@ -18,6 +18,3 @@
 // Set to 1 if the picture comes out upside down / mirrored on the glasses.
 #define CAM_VFLIP 0
 #define CAM_HMIRROR 0
-
-// How often the glasses check in (pairing, commands, battery). Milliseconds.
-#define TELEMETRY_MS 10000
