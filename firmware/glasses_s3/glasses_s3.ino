@@ -451,6 +451,7 @@ void setup() {
   http.setReuse(true);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);          // full speed for streaming
+  WiFi.setTxPower(WIFI_POWER_11dBm);   // lower radio power = smaller current spikes (fixes brownout resets); a phone hotspot nearby is plenty
   wifiMulti.addAP(WIFI_1_SSID, WIFI_1_PASS);
   wifiMulti.addAP(WIFI_2_SSID, WIFI_2_PASS);
 }
