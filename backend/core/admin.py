@@ -30,7 +30,7 @@ class CommandInline(admin.TabularInline):
 
 @admin.register(Device)
 class DeviceAdmin(admin.ModelAdmin):
-    list_display = ["name", "device_id", "owner", "online", "battery_percent", "distance_cm", "gps_fix", "last_seen"]
+    list_display = ["name", "device_id", "pairing_code", "owner", "online", "battery_percent", "distance_cm", "gps_fix", "last_seen"]
     list_filter = ["gps_fix", "is_charging"]
     search_fields = ["device_id", "name", "owner__username"]
     readonly_fields = ["api_key", "last_seen", "ip_address", "created_at"]
