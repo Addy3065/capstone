@@ -66,7 +66,8 @@ export default function Vision() {
   const continuous = mode === 'walk';
   const wifi = cameras.find((c) => `cam:${c.id}` === settings.cameraSource);
   const glassesOk = settings.mode === 'device' && device?.is_online;
-  const source = continuous ? 'phone' : wifi ? 'wifi' : settings.cameraSource === 'glasses' && glassesOk ? 'glasses' : 'phone';
+  const wantGlasses = settings.cameraSource === 'glasses' || params.src === 'glasses'; // src=glasses: glasses button
+  const source = continuous ? 'phone' : wantGlasses && glassesOk ? 'glasses' : wifi ? 'wifi' : 'phone';
   const canCapture = source !== 'phone' || ready;
   const glassesWalk = continuous && looping && guide.source === 'glasses';
 
@@ -175,10 +176,16 @@ export default function Vision() {
     const key = `${params.task}-${params.t}`;
     const task = pickMode(params.task);
     if (!params.auto || !focused || handled.current === key || !canCapture) return undefined;
+    if (params.src === 'glasses' && !device) return undefined; // wait for the glasses' status first
     handled.current = key;
     const t = setTimeout(() => (task === 'walk' ? actions.current.startLoop() : actions.current.capture(task)), 500);
     return () => clearTimeout(t);
-  }, [params.auto, params.task, params.t, focused, canCapture]);
+  }, [params.auto, params.task, params.src, params.t, focused, canCapture, device]);
+
+  // A mode picked from outside (glasses button, voice) stops live walking guidance.
+  useEffect(() => {
+    if (mode !== 'walk') stopLoop();
+  }, [mode, stopLoop]);
 
   const changeMode = (m) => {
     stopLoop();

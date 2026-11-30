@@ -27,6 +27,13 @@ export const setGlassesGuide = (on) => {
   glassesGuide = on;
 };
 
+// Glasses buttons: 'sos' is handled here, 'mode' and 'voice' by the VoiceBar (it has the router and mic).
+const buttonListeners = new Set();
+export const onGlassesButton = (fn) => {
+  buttonListeners.add(fn);
+  return () => buttonListeners.delete(fn);
+};
+
 const DEVICE_ANNOUNCE = {
   obstacle: (e) => [e.message, buzz.warning],
   sos: (e) => [e.message, buzz.error],
@@ -217,7 +224,7 @@ export function SafetyProvider({ children }) {
 
   const fallRef = useRef({});
   useEffect(() => {
-    fallRef.current = { on: s.fallDetection, start: startCountdown };
+    fallRef.current = { on: s.fallDetection, start: startCountdown, sos: !!timer.current || !!sosRef.current };
   });
 
   useEffect(() => {
@@ -240,7 +247,13 @@ export function SafetyProvider({ children }) {
         if (fallRef.current.on && events.some((e) => e.kind === 'fall' && e.source === 'device')) {
           fallRef.current.start('fall', 'Fall detected by your glasses');
         }
-        const device = events.filter((e) => e.source === 'device' || e.source === 'camera')
+        const presses = events.filter((e) => e.kind === 'button' && e.source === 'device');
+        presses.forEach((e) => {
+          const action = e.data?.action;
+          if (action === 'sos') fallRef.current.start('device_button', 'S O S button pressed on your glasses');
+          else if (action && !fallRef.current.sos) buttonListeners.forEach((fn) => fn(action));
+        });
+        const device = events.filter((e) => (e.source === 'device' || e.source === 'camera') && e.kind !== 'button')
           .filter((e) => !(glassesGuide && (e.kind === 'obstacle' || e.kind === 'detection')));
         if (s.announceDeviceEvents && device.length) {
           const e = device.find((x) => x.severity === 'critical') || device[device.length - 1];
@@ -255,12 +268,13 @@ export function SafetyProvider({ children }) {
       } catch {}
     };
     poll();
-    const id = setInterval(poll, 3000);
+    // Faster with glasses, so their buttons respond within about a second.
+    const id = setInterval(poll, s.mode === 'device' ? 1000 : 3000);
     return () => {
       alive = false;
       clearInterval(id);
     };
-  }, [s.token, s.announceDeviceEvents, refreshSOS]);
+  }, [s.token, s.mode, s.announceDeviceEvents, refreshSOS]);
 
   useEffect(() => {
     if (s.keepAwake) activateKeepAwakeAsync('guardian').catch(() => {});

@@ -1,16 +1,26 @@
-import { useState } from 'react';
+import { useRouter } from 'expo-router';
+import { useEffect, useRef, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAssistant } from '../lib/assistant';
 import { parseCommand } from '../lib/commands';
+import { onGlassesButton } from '../lib/safety';
 import { buzz, say, stopSpeaking } from '../lib/speech';
 import { C } from '../lib/theme';
 import { listenOnce, stopListening } from '../lib/voice';
 import { Icon, Pulse } from './ui';
 
+// Glasses mode button: one click = next mode, in this order.
+const GLASSES_MODES = [
+  ['walk', 'Walk'], ['people', 'People'], ['money', 'Money'], ['ocr', 'Read text'],
+];
+
 // Voice command, pinned to the bottom of every screen (rendered once by the root layout).
+// The glasses buttons arrive here too: double click = listen, single click = next camera mode.
 export default function VoiceBar() {
+  const router = useRouter();
+  const glassesMode = useRef({ i: -1, at: 0 });
   const insets = useSafeAreaInsets();
   const run = useAssistant();
   const [listening, setListening] = useState(false);
@@ -32,6 +42,24 @@ export default function VoiceBar() {
       say(e.message);
     }
   };
+
+  const startRef = useRef(start);
+  startRef.current = start;
+  useEffect(
+    () =>
+      onGlassesButton((action) => {
+        if (action === 'voice') return startRef.current();
+        if (action !== 'mode') return;
+        const m = glassesMode.current;
+        m.i = Date.now() - m.at > 10 * 60000 ? 0 : (m.i + 1) % GLASSES_MODES.length; // after a long break: Walk
+        m.at = Date.now();
+        const [task, label] = GLASSES_MODES[m.i];
+        buzz.tap();
+        say(label);
+        router.navigate(`/vision?task=${task}&auto=1&src=glasses&t=${Date.now()}`);
+      }),
+    [router],
+  );
 
   const cancel = () => {
     stopListening();
