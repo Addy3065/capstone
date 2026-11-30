@@ -121,6 +121,7 @@ class FlowTests(TestCase):
         r = dev.post("/api/device/frame/", {"image": jpeg(), "task": "walk"}, format="multipart")
         self.assertFalse(r.data["stream"])
         self.assertFalse(self.c.get("/api/device/live/").data["camera"])
+        self.assertEqual(self.c.get("/api/device/live/frame/").status_code, 204)
         self.assertTrue(dev.get("/api/device/poll/").data["stream"])
         walk = {"level": "caution", "summary": "Chair ahead, 2 meters. Keep left.", "key": "caution|chair|left",
                 "hazard": False, "objects": [{"label": "chair", "distance_m": 2.0, "in_path": True}],
@@ -130,6 +131,10 @@ class FlowTests(TestCase):
         self.assertTrue(r.data["stream"])
         live = self.c.get("/api/device/live/").data
         self.assertEqual((live["level"], live["speak"]), ("caution", walk["summary"]))
+        self.assertTrue(live["frame"])
+        frame = self.c.get("/api/device/live/frame/")
+        self.assertEqual((frame.status_code, frame["Content-Type"]), (200, "image/jpeg"))
+        self.assertEqual(frame.content, jpeg().read())
         r = dev.post("/api/device/telemetry/", {"distance_cm": 50, "skip_commands": True}, format="json")
         self.assertEqual(r.data["commands"], [])  # commands are left for the camera board
         live = self.c.get("/api/device/live/").data

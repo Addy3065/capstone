@@ -22,7 +22,7 @@ from .auth import DeviceKeyAuthentication, IsDevice
 from .cameras import CameraError, fetch_snapshot
 from .models import Device, DeviceCommand, Event, KnownPerson, Profile, SOSAlert, VisionResult, WifiCamera
 from .services import (
-    camera_vision, care_payload, device_settings, glasses_live, glasses_wanted, ingest_telemetry, pending_commands,
+    camera_vision, care_payload, device_settings, glasses_frame, glasses_live, glasses_wanted, ingest_telemetry, pending_commands,
     record_event, run_vision, run_walk, sos_message, trigger_sos,
 )
 from .routing import RoutingError, search_places, walking_route
@@ -578,6 +578,17 @@ class DevicePollView(DeviceAPIView):
 def device_live(request):
     """Phone, during walking guidance with glasses: latest camera result fused with the LiDAR."""
     return Response(glasses_live(request.user))
+
+
+@api_view(["GET"])
+def device_live_frame(request):
+    """Phone: the latest glasses camera frame as a JPEG (204 when the glasses are not streaming)."""
+    jpeg = glasses_frame(request.user)
+    if not jpeg:
+        return HttpResponse(status=204)
+    resp = HttpResponse(jpeg, content_type="image/jpeg")
+    resp["Cache-Control"] = "no-store"
+    return resp
 
 
 class DeviceCommandView(DeviceAPIView):

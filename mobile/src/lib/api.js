@@ -8,6 +8,7 @@ export const configureApi = (next) => {
 };
 
 export const serverUrl = () => cfg.baseUrl;
+export const authHeaders = () => (cfg.token ? { Authorization: `Token ${cfg.token}` } : {});
 
 export function normalizeUrl(raw) {
   let url = String(raw || '').trim().replace(/\s+/g, '');

@@ -4,6 +4,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
+import GlassesFeed from '../components/GlassesFeed';
 import { Button, Card, Empty, Row, Screen, T } from '../components/ui';
 import { api } from '../lib/api';
 import { useSafety } from '../lib/safety';
@@ -192,6 +193,7 @@ export default function Guide() {
               onCameraReady={() => { setCamReady(true); pickSize(); }}
             />
           )}
+          {focused && looping && source === 'glasses' && <GlassesFeed seq={walk?.seq} live={!!walk?.frame} />}
           <View style={[st.badge, level && { backgroundColor: levelColor(level) }]} accessible accessibilityLiveRegion="polite" accessibilityLabel={walk?.speak || 'Hazard guidance starting'}>
             <Text style={[st.badgeText, !level && { color: C.fg }]}>{looping ? (level ? LEVEL[level] : source === 'glasses' ? 'Watching with glasses' : 'Watching the path') : camReady ? 'Hazard guidance paused' : 'Camera starting'}</Text>
           </View>

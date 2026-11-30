@@ -27,6 +27,7 @@ urlpatterns = [
     path("device/frame/", views.DeviceFrameView.as_view()),
     path("device/poll/", views.DevicePollView.as_view()),
     path("device/live/", views.device_live),
+    path("device/live/frame/", views.device_live_frame),
     path("device/commands/", views.DeviceCommandView.as_view()),
     path("device/commands/<int:pk>/", views.DeviceCommandView.as_view()),
     path("track/<str:token>/", views.track_api),

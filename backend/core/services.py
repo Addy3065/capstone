@@ -122,7 +122,14 @@ LIVE_WANTED_S = 6
 
 
 def _live_state(user):
-    return _live.setdefault(user.pk, {"walk": None, "walk_at": 0, "seq": 0, "dist": None, "dist_at": 0, "wanted": 0})
+    return _live.setdefault(user.pk, {"walk": None, "walk_at": 0, "seq": 0, "dist": None, "dist_at": 0, "wanted": 0,
+                                      "jpeg": None})
+
+
+def glasses_frame(user):
+    """Latest JPEG from the glasses camera (only while fresh), for the phone to show as a live view."""
+    st = _live_state(user)
+    return st["jpeg"] if st["jpeg"] and time.monotonic() - st["walk_at"] < LIVE_FRESH_S else None
 
 
 def glasses_wanted(user):
@@ -137,7 +144,7 @@ def glasses_live(user):
     walk = st["walk"] if now - st["walk_at"] < LIVE_FRESH_S else None
     dist = st["dist"] if now - st["dist_at"] < LIVE_FRESH_S else None
     limit = user.profile.obstacle_alert_cm if hasattr(user, "profile") else settings.SAFETY["OBSTACLE_CM"]
-    out = {"seq": st["seq"], "camera": walk is not None, "distance_cm": dist, "level": "clear", "key": "clear",
+    out = {"seq": st["seq"], "camera": walk is not None, "frame": walk is not None and st["jpeg"] is not None, "distance_cm": dist, "level": "clear", "key": "clear",
            "speak": "Path clear.", "hazard": False}
     if walk:
         out.update(level=walk["level"], key=walk["key"], speak=walk["summary"], hazard=walk["hazard"])
@@ -162,7 +169,12 @@ def run_walk(user, upload, source="phone", device=None):
     out = walker.guide(load_image(upload, max_side=640))
     if device is not None and user is not None:
         st = _live_state(user)
-        st.update(walk=out, walk_at=time.monotonic(), seq=st["seq"] + 1)
+        try:  # keep the raw JPEG so the phone can show what the glasses see
+            upload.seek(0)
+            jpeg = upload.read()
+        except (AttributeError, OSError):
+            jpeg = None
+        st.update(walk=out, walk_at=time.monotonic(), seq=st["seq"] + 1, jpeg=jpeg)
     if user is not None and out["level"] != "clear":
         now = time.monotonic()
         last_key, last_at = _walk_last.get(user.pk, ("", 0))

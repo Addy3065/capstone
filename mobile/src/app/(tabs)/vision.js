@@ -4,6 +4,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
+import GlassesFeed from '../../components/GlassesFeed';
 import { Banner, Button, Card, Chips, Empty, Icon, Row, Screen, T } from '../../components/ui';
 import { api } from '../../lib/api';
 import { quietDeviceVision, useSafety } from '../../lib/safety';
@@ -241,7 +242,7 @@ export default function Vision() {
       )}
 
       {source === 'phone' && granted && (
-        <Pressable style={[st.camWrap, looping && { borderColor: levelColor(walk?.level) }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`Phone camera. ${mainLabel}`}>
+        <Pressable style={[st.camWrap, looping && { borderColor: levelColor(walk?.level) }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`${glassesWalk ? 'Glasses camera' : 'Phone camera'}. ${mainLabel}`}>
           {live && !glassesWalk && (
             <CameraView
               ref={cam}
@@ -253,7 +254,7 @@ export default function Vision() {
               onCameraReady={onCameraReady}
             />
           )}
-          {glassesWalk && <Text style={st.glassesNote}>Using the glasses camera</Text>}
+          {glassesWalk && <GlassesFeed seq={walk?.seq} live={!!walk?.frame} />}
           <CamOverlay busy={busy} looping={looping} walk={looping ? walk : null} torch={torch} onTorch={glassesWalk ? null : () => setTorch((t) => !t)} />
           {!ready && live && <ActivityIndicator style={StyleSheet.absoluteFill} color={C.y} />}
         </Pressable>
@@ -402,7 +403,6 @@ function ResultView({ result, onClear }) {
 }
 
 const st = StyleSheet.create({
-  glassesNote: { position: 'absolute', left: 16, bottom: 16, color: C.mut, fontSize: 17 },
   camWrap: { height: 400, borderRadius: 22, overflow: 'hidden', backgroundColor: '#000', borderWidth: 3, borderColor: C.border },
   camTop: { position: 'absolute', top: 12, left: 12, right: 12, flexDirection: 'row', alignItems: 'center' },
   camBadge: { backgroundColor: C.y, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 6, flexDirection: 'row', gap: 6, alignItems: 'center', maxWidth: '75%' },
