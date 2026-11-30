@@ -62,7 +62,7 @@ export default function DeviceScreen() {
       say(`${d.name} paired`);
       buzz.success();
       setCode('');
-      if (settings.mode !== 'device') update({ mode: 'device' });
+      update({ mode: 'device', cameraSource: 'glasses' }); // glasses become the camera for every mode
       load();
     } catch (e) {
       say(e.message);
@@ -109,7 +109,7 @@ export default function DeviceScreen() {
           <Text style={T.body}>The app is using the phone camera, GPS and motion sensors. Switch to Glasses mode to use the wearable hardware.</Text>
           <Chips
             value={settings.mode}
-            onChange={(v) => update({ mode: v })}
+            onChange={(v) => update(v === 'device' ? { mode: v, cameraSource: 'glasses' } : { mode: v })}
             options={[
               { value: 'phone', label: 'Phone only', icon: 'cellphone' },
               { value: 'device', label: 'Glasses', icon: 'glasses' },
