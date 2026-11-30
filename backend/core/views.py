@@ -165,6 +165,7 @@ class DeviceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
     def perform_destroy(self, instance):
         instance.owner = None
         instance.save(update_fields=["owner", "updated_at"])
+        instance.regenerate_pairing_code()  # ready for the next phone straight away
 
     @action(detail=False, methods=["post"])
     def pair(self, request):
@@ -567,6 +568,7 @@ class DevicePollView(DeviceAPIView):
         user = self.device.owner
         return Response({
             "paired": bool(user),
+            "pairing_code": "" if user else self.device.pairing_code,
             "stream": glasses_wanted(user),
             "commands": s.CommandSerializer(pending_commands(self.device), many=True).data if user else [],
         })

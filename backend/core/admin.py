@@ -39,7 +39,9 @@ class DeviceAdmin(admin.ModelAdmin):
 
     @admin.action(description="Unpair (glasses get a new pairing code)")
     def unpair(self, request, queryset):
-        n = queryset.update(owner=None, pairing_code="")
+        n = queryset.update(owner=None)
+        for d in queryset:
+            d.regenerate_pairing_code()
         self.message_user(request, f"Unpaired {n} device(s). The new code appears here within a few seconds.")
 
     @admin.display(boolean=True)
