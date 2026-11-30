@@ -35,6 +35,12 @@ class DeviceAdmin(admin.ModelAdmin):
     search_fields = ["device_id", "name", "owner__username"]
     readonly_fields = ["api_key", "last_seen", "ip_address", "created_at"]
     inlines = [CommandInline]
+    actions = ["unpair"]
+
+    @admin.action(description="Unpair (glasses get a new pairing code)")
+    def unpair(self, request, queryset):
+        n = queryset.update(owner=None, pairing_code="")
+        self.message_user(request, f"Unpaired {n} device(s). The new code appears here within a few seconds.")
 
     @admin.display(boolean=True)
     def online(self, obj):
