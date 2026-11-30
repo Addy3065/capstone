@@ -186,22 +186,24 @@ bool tofInit() {
 
 // ================= Buttons (to GND, internal pull-up) =================
 // A click counts on press. Two presses within 400 ms = double click; one press then 400 ms of nothing = single.
-struct Button { int pin; bool raw, down; uint32_t changedAt, pressAt; int clicks; };
-Button sosBtn = {PIN_SOS}, modeBtn = {PIN_MODE};
-
-int readButton(Button& b, uint32_t now) {   // returns 0 = nothing, 1 = single click, 2 = double click
-  bool pressed = digitalRead(b.pin) == LOW;
-  if (pressed != b.raw) { b.raw = pressed; b.changedAt = now; }
-  if (now - b.changedAt >= 30 && b.down != b.raw) {   // 30 ms debounce
-    b.down = b.raw;
-    if (b.down) {
-      b.clicks++; b.pressAt = now;
-      if (b.clicks >= 2) { b.clicks = 0; return 2; }
+// (A method inside the struct, so the Arduino IDE's auto-generated prototypes don't trip over it.)
+struct Button {
+  int pin; bool raw, down; uint32_t changedAt, pressAt; int clicks;
+  int read(uint32_t now) {   // returns 0 = nothing, 1 = single click, 2 = double click
+    bool pressed = digitalRead(pin) == LOW;
+    if (pressed != raw) { raw = pressed; changedAt = now; }
+    if (now - changedAt >= 30 && down != raw) {   // 30 ms debounce
+      down = raw;
+      if (down) {
+        clicks++; pressAt = now;
+        if (clicks >= 2) { clicks = 0; return 2; }
+      }
     }
+    if (clicks == 1 && !down && now - pressAt > 400) { clicks = 0; return 1; }
+    return 0;
   }
-  if (b.clicks == 1 && !b.down && now - b.pressAt > 400) { b.clicks = 0; return 1; }
-  return 0;
-}
+};
+Button sosBtn = {PIN_SOS}, modeBtn = {PIN_MODE};
 
 // ================= Sensor task (runs alongside the camera upload) =================
 // Fall: 1. impact above impactG (or a smaller one right after free fall),
@@ -265,8 +267,8 @@ void sensorTask(void*) {
       distanceCm = -1;
       Serial.println(tofInit() ? "[tof] reset ok" : "[tof] not responding - check GPIO1/GPIO2/3V3");
     }
-    if (readButton(sosBtn, now) == 2) { sosPressed = true; Serial.println("[btn] SOS double click"); }
-    int m = readButton(modeBtn, now);
+    if (sosBtn.read(now) == 2) { sosPressed = true; Serial.println("[btn] SOS double click"); }
+    int m = modeBtn.read(now);
     if (m == 1) { modePressed = true; Serial.println("[btn] MODE click -> next mode"); }
     if (m == 2) { voicePressed = true; Serial.println("[btn] MODE double click -> voice command"); }
     vTaskDelay(pdMS_TO_TICKS(10));   // ~100 Hz
