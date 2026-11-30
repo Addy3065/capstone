@@ -89,6 +89,7 @@ Preferences prefs;
 VL53L0X tof;
 
 String apiKey, deviceId, pairingCode;
+bool camOk = false;                   // WiFi and sensors keep working even if the camera fails
 bool paired = false, streaming = false;
 bool mpuOk = false, tofOk = false;
 
@@ -132,6 +133,7 @@ bool cameraInit() {
 
 void setFrame(framesize_t size, int quality) {
   sensor_t* s = esp_camera_sensor_get();
+  if (!camOk || !s) return;
   s->set_framesize(s, size);
   s->set_quality(s, quality);
   for (int i = 0; i < 2; i++) {          // drop frames taken at the old size
@@ -426,11 +428,8 @@ void setup() {
   if (PIN_XSHUT >= 0) pinMode(PIN_XSHUT, OUTPUT);
 
   if (!psramFound()) Serial.println("[cam] no PSRAM found - set Tools > PSRAM to 'OPI PSRAM'");
-  while (!cameraInit()) {
-    Serial.println("[cam] camera init FAILED - check the ribbon cable; retrying");
-    delay(2000);
-  }
-  Serial.println("[cam] ok");
+  camOk = cameraInit();           // one try only: a camera problem must not stop WiFi from starting
+  Serial.println(camOk ? "[cam] ok" : "[cam] init FAILED - check the ribbon cable and the camera pins; WiFi still starts");
 
   Wire.begin(PIN_SDA, PIN_SCL, 400000);
   mpuOk = mpuInit();
@@ -454,13 +453,21 @@ void setup() {
   WiFi.setTxPower(WIFI_POWER_11dBm);   // lower radio power = smaller current spikes (fixes brownout resets); a phone hotspot nearby is plenty
   wifiMulti.addAP(WIFI_1_SSID, WIFI_1_PASS);
   wifiMulti.addAP(WIFI_2_SSID, WIFI_2_PASS);
+
+  // List the networks the board can see, so a wrong name or a 5 GHz hotspot is obvious.
+  int n = WiFi.scanNetworks();
+  Serial.printf("[wifi] %d networks visible:\n", n);
+  for (int i = 0; i < n; i++) Serial.printf("   %s  (signal %d)\n", WiFi.SSID(i).c_str(), WiFi.RSSI(i));
+  Serial.printf("[wifi] looking for \"%s\" or \"%s\"\n", WIFI_1_SSID, WIFI_2_SSID);
 }
 
 void loop() {
   static uint32_t lastTelemetry = 0, lastPoll = 0, lastReg = 0, lastCode = 0, frames = 0, fpsAt = 0;
   uint32_t now = millis();
 
-  if (wifiMulti.run(3000) != WL_CONNECTED) { Serial.println("[wifi] connecting..."); delay(500); return; }
+  if (wifiMulti.run(5000) != WL_CONNECTED) { Serial.printf("[wifi] connecting... (status %d)\n", WiFi.status()); delay(500); return; }
+  static bool shown = false;
+  if (!shown) { shown = true; Serial.printf("[wifi] CONNECTED to %s, IP %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str()); }
   if (apiKey.isEmpty()) {
     if (now - lastReg > 3000) { lastReg = now; registerDevice(); }
     delay(50);
@@ -490,7 +497,7 @@ void loop() {
   }
 
   // 3. Camera: stream walk frames while the phone is watching, otherwise check for commands each second.
-  if (streaming) {
+  if (streaming && camOk) {
     camera_fb_t* fb = esp_camera_fb_get();
     if (!fb) { delay(50); return; }
     JsonDocument res;
