@@ -257,27 +257,29 @@ class VisionView(APIView):
         return Response(data)
 
 
-class FootpathModelView(APIView):
-    """Admins upload the trained footpath model (best.pt from Colab); live walking guidance uses it at once."""
+class CustomModelView(APIView):
+    """Admins upload a model trained in Colab (best.pt): footpath hazards, walkable path or currency notes.
+    Used at once, no restart. GET shows what is installed."""
     permission_classes = [IsAdminUser]
     parser_classes = [MultiPartParser]
 
-    def get(self, request):
-        from .walk import walker
-        return Response(walker.footpath.status())
+    def get(self, request, kind="footpath"):
+        from .hotmodel import MODELS
+        if kind not in MODELS:
+            return Response({"detail": "Unknown model."}, status=404)
+        return Response(MODELS[kind].status())
 
-    def post(self, request):
+    def post(self, request, kind="footpath"):
         import os
         import tempfile
-        from pathlib import Path
 
-        from django.conf import settings
-
-        from .walk import walker
+        from .hotmodel import KINDS, MODELS
+        if kind not in MODELS:
+            return Response({"detail": "Unknown model."}, status=404)
         upload = request.FILES.get("file")
         if not upload or not upload.name.endswith(".pt"):
             return Response({"detail": "Send the model as a .pt file in the 'file' field."}, status=400)
-        target = Path(settings.BASE_DIR) / "models" / "footpath.pt"
+        target = MODELS[kind].path
         target.parent.mkdir(exist_ok=True)
         fd, tmp = tempfile.mkstemp(suffix=".pt", dir=target.parent)
         with os.fdopen(fd, "wb") as f:
@@ -289,11 +291,12 @@ class FootpathModelView(APIView):
         except Exception as exc:
             os.unlink(tmp)
             return Response({"detail": f"Not a YOLO model: {exc}"}, status=400)
-        if not names & {"tactile_guide", "tactile_warning", "pothole", "open_drain", "stairs", "curb"}:
+        if not names & KINDS[kind]:
             os.unlink(tmp)
-            return Response({"detail": f"Unexpected classes {sorted(names)}; train with footpath_colab.ipynb."}, status=400)
+            return Response({"detail": f"Unexpected classes {sorted(names)} for the {kind} model; "
+                                       "train it with models_colab.ipynb."}, status=400)
         os.replace(tmp, target)
-        return Response(walker.footpath.status(), status=201)
+        return Response(MODELS[kind].status(), status=201)
 
 
 class VisionHistoryViewSet(Limited, mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.DestroyModelMixin,

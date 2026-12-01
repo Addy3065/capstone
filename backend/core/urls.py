@@ -36,7 +36,7 @@ urlpatterns = [
     path("camera/hook/", views.camera_hook),
     path("route/", views.route),
     path("places/search/", views.place_search),
-    path("models/footpath/", views.FootpathModelView.as_view()),
+    path("models/<str:kind>/", views.CustomModelView.as_view()),
     path("", include(router.urls)),
     path("vision/<str:task>/", views.VisionView.as_view()),
 ]

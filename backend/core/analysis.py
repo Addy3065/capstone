@@ -107,6 +107,44 @@ def analyze_money(ocr_text, img):
     return {"denomination": denom, "confident": sure, "summary": summary, "votes": dict(votes)}
 
 
+def detect_notes(img, conf=0.45):
+    """Bank notes from the trained currency model (models/currency.pt, old and new designs).
+    None when the model is not installed or sees no note, so the caller falls back to OCR."""
+    from .hotmodel import currency_model
+    model = currency_model.get()
+    if not model:
+        return None
+    res = model.predict(img, imgsz=640, conf=conf, verbose=False)[0]
+    notes = []
+    for box, c, cls in zip(res.boxes.xyxyn.tolist(), res.boxes.conf.tolist(), res.boxes.cls.tolist()):
+        if not res.names[int(cls)].isdigit():
+            continue
+        # The same note detected twice (front pattern and number): keep the more confident one.
+        if any(_iou(box, n["box"]) > 0.5 for n in notes):
+            continue
+        notes.append({"value": int(res.names[int(cls)]), "confidence": round(c, 3), "box": [round(v, 4) for v in box]})
+    if not notes:
+        return None
+    notes.sort(key=lambda n: -n["confidence"])
+    best = notes[0]
+    sure = best["confidence"] >= 0.6
+    if len(notes) == 1:
+        summary = f"{best['value']} rupee note." if sure else f"Possibly a {best['value']} rupee note. Please check again."
+    else:
+        values = sorted((n["value"] for n in notes), reverse=True)
+        summary = f"{len(values)} notes: {', '.join(map(str, values))}. Total {sum(values)} rupees."
+    return {"denomination": best["value"], "confident": sure, "summary": summary, "notes": notes,
+            "method": "model"}
+
+
+def _iou(a, b):
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union else 0
+
+
 FACE_MODELS = {
     "yunet": "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
     "sface": "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx",

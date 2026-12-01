@@ -313,6 +313,24 @@ class FootpathTests(TestCase):
         self.assertIsNone(WalkGuide._ground([{**steps, "in_path": False}]))
         self.assertIsNone(WalkGuide._ground([{**steps, "distance_m": 9.0}]))
 
+    def test_branch_railing_and_unknown_obstacle(self):
+        import numpy as np
+        from .walk import FootpathDetector, PathDetector, WalkGuide
+        branch = FootpathDetector.place("branch", 0.8, [0.35, 0.05, 0.7, 0.3])
+        self.assertTrue(branch["in_path"])
+        self.assertIn("head height", WalkGuide._ground([branch])[2])
+        side = FootpathDetector.place("railing", 0.8, [0.0, 0.5, 0.3, 0.95])
+        self.assertFalse(side["in_path"])
+        self.assertEqual(side["along"], "left")
+        across = FootpathDetector.place("railing", 0.8, [0.1, 0.6, 0.9, 0.85])
+        self.assertTrue(across["in_path"])
+        walk = np.ones((64, 48), bool)
+        self.assertIsNone(PathDetector.blocked(walk))
+        walk[50:56, 18:30] = False  # a heap of something in the middle of the footpath
+        found = PathDetector.blocked(walk)
+        self.assertTrue(found and found["distance_m"] < 4)
+        self.assertIsNone(PathDetector.blocked(np.zeros((64, 48), bool)))  # not standing on a path
+
     def test_model_upload_needs_admin(self):
         from django.contrib.auth.models import User
         from django.core.files.uploadedfile import SimpleUploadedFile
@@ -322,6 +340,8 @@ class FootpathTests(TestCase):
         c.force_authenticate(User.objects.create_superuser("a", password="x"))
         r = c.post("/api/models/footpath/", {"file": SimpleUploadedFile("best.pt", b"junk")}, format="multipart")
         self.assertEqual(r.status_code, 400)
+        self.assertFalse(c.get("/api/models/currency/").data["loaded"])
+        self.assertEqual(c.get("/api/models/nope/").status_code, 404)
 
 
 OSRM = {"code": "Ok", "routes": [{"distance": 120.4, "duration": 90, "geometry": {"coordinates": [[77.0, 28.0], [77.001, 28.0]]},

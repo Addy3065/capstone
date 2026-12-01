@@ -6,8 +6,9 @@ Each frame is judged on its own and kept cheap (~0.1-0.3 s on CPU):
   falling back to its apparent size;
 - a walking corridor about one body-width wide, projected into the image;
 - footpath hazards (braille blocks, curbs, steps, potholes, open drains, speed bumps, bollards,
-  zebra crossings, barriers) from models/footpath.pt when present (trained with
-  training/footpath_colab.ipynb, uploaded to /api/models/footpath/);
+  zebra crossings, railings, walls, trees, low branches, other obstacles) from models/footpath.pt;
+- anything else covering the footpath, from the walkable-surface segmentation models/path.pt;
+  both trained with training/models_colab.ipynb and uploaded to /api/models/<name>/;
 - without it, braille blocks come from models/tactile.pt or a colour + texture detector.
 """
 import logging
@@ -180,38 +181,39 @@ GROUND = {
     "barrier": ("Barrier", STOP_M, CAUTION_M),
     "bollard": ("Pole", STOP_M, CAUTION_M),
     "speed_bump": ("Speed bump", 0, 4.0),
+    "railing": ("Railing", STOP_M, CAUTION_M),
+    "wall": ("Wall", STOP_M, CAUTION_M),
+    "tree": ("Tree", STOP_M, CAUTION_M),
+    "obstacle": ("Obstacle", STOP_M, CAUTION_M),
+    "branch": ("Low branch", STOP_M, CAUTION_M),
 }
 GROUND_HALF_M = 0.7  # ground hazards: a little wider than the body corridor, feet drift
+EDGES = {"railing", "wall"}  # often run along the side of the path rather than across it
+EDGE_NEAR_M = 1.2            # side railing/wall this close to the body centre: say so
+OVERHEAD = {"branch"}
+HEAD_M = 1.8                 # assumed height of the lowest point of an overhanging branch
+
+
+def _overhead_distance(y_bottom):
+    """Distance to something hanging at head height whose lowest point is at y_bottom (above the horizon)."""
+    angle = (0.5 - y_bottom) * VFOV
+    if angle <= math.radians(1):
+        return None
+    return (HEAD_M - CAM_HEIGHT_M) / math.tan(angle)
 
 
 class FootpathDetector:
     """Custom YOLO model for things on the footpath that COCO does not know."""
 
     def __init__(self):
-        self._model = None
-        self._mtime = None
-
-    @property
-    def path(self):
-        return Path(settings.BASE_DIR) / "models" / "footpath.pt"
+        from .hotmodel import footpath_model
+        self.hot = footpath_model
 
     def model(self):
-        mtime = self.path.stat().st_mtime if self.path.exists() else None
-        if mtime != self._mtime:
-            self._mtime, self._model = mtime, None
-            if mtime:
-                try:
-                    from ultralytics import YOLO
-                    self._model = YOLO(str(self.path))
-                    log.info("Loaded footpath model: %s", sorted(self._model.names.values()))
-                except Exception as exc:
-                    log.warning("Footpath model failed to load: %s", exc)
-        return self._model
+        return self.hot.get()
 
     def status(self):
-        m = self.model()
-        return {"loaded": bool(m), "classes": sorted(m.names.values()) if m else [],
-                "updated": self._mtime}
+        return self.hot.status()
 
     def detect(self, img, imgsz):
         """Returns (hazards, tactile) or None when no model is installed."""
@@ -229,16 +231,97 @@ class FootpathDetector:
                 if tactile is None or (kind, box[3]) > (tactile["kind"], tactile["box"][3]):
                     tactile = {"kind": kind, "box": box, "confidence": round(conf, 3), "method": "footpath"}
                 continue
-            x1, y1, x2, y2 = box
-            dist = 0.8 if y2 > 0.97 else (_ground_distance(y2) or 10.0)
-            left, right = _lateral_m(x1, dist), _lateral_m(x2, dist)
-            hazards.append({
-                "label": label, "confidence": round(conf, 3), "box": box, "distance_m": round(dist, 1),
-                "side": _side((x1 + x2) / 2), "lateral_m": [round(left, 2), round(right, 2)],
-                "in_path": left < GROUND_HALF_M and right > -GROUND_HALF_M,
-            })
+            hazards.append(self.place(label, conf, box))
         hazards.sort(key=lambda o: o["distance_m"])
         return hazards, tactile
+
+    @staticmethod
+    def place(label, conf, box):
+        x1, y1, x2, y2 = box
+        if label in OVERHEAD and y2 < 0.5:
+            dist = _overhead_distance(y2) or 10.0
+        else:
+            dist = 0.8 if y2 > 0.97 else (_ground_distance(y2) or 10.0)
+        left, right = _lateral_m(x1, dist), _lateral_m(x2, dist)
+        in_path = left < GROUND_HALF_M and right > -GROUND_HALF_M
+        along = None
+        if label in EDGES and (x1 < 0.03 or x2 > 0.97) and not (x1 < 0.03 and x2 > 0.97):
+            # Touches one side of the frame: it runs along that side. Its near end is out of view,
+            # so measure the gap from its inner edge instead of treating the whole box as in front.
+            along = "left" if x1 < 0.03 else "right"
+            inner = right if along == "left" else -left
+            in_path = inner > GROUND_HALF_M + 0.3  # reaches well past the middle: it bends across the way
+            dist = min(dist, 2.0)
+            along = along if abs(inner) < EDGE_NEAR_M or in_path else None
+        return {
+            "label": label, "confidence": round(conf, 3), "box": box, "distance_m": round(dist, 1),
+            "side": _side((x1 + x2) / 2), "lateral_m": [round(left, 2), round(right, 2)],
+            "in_path": in_path, "along": along,
+        }
+
+
+class PathDetector:
+    """Segmentation of the walkable surface (models/path.pt). Whatever covers the walking corridor and is
+    not footpath or road is an obstacle, whether or not any detector knows its name: a fallen branch, a
+    pile of bricks, a parked cart, a railing across the way."""
+
+    BLOCKED = 0.45   # share of the corridor row that is not walkable
+    ROWS = 64
+
+    def __init__(self):
+        from .hotmodel import path_model
+        self.hot = path_model
+
+    def detect(self, img):
+        model = self.hot.get()
+        if not model:
+            return None
+        res = model.predict(img, imgsz=320, conf=0.3, retina_masks=False, verbose=False)[0]
+        if res.masks is None:
+            return None
+        import cv2
+        masks = res.masks.data.cpu().numpy() > 0.5
+        walk = masks.any(axis=0).astype(np.uint8)
+        # Letterbox padding: masks.data covers the padded square; crop to the image's aspect.
+        mh, mw = walk.shape
+        w, h = img.size
+        scale = min(mw / w, mh / h)
+        pw, ph = int(round(w * scale)), int(round(h * scale))
+        x0, y0 = (mw - pw) // 2, (mh - ph) // 2
+        walk = walk[y0:y0 + ph, x0:x0 + pw]
+        walk = cv2.resize(walk, (48, self.ROWS), interpolation=cv2.INTER_NEAREST).astype(bool)
+        return self.blocked(walk)
+
+    @classmethod
+    def blocked(cls, walk):
+        """walk: bool grid (rows x cols) of walkable pixels. Nearest blocked distance in the corridor, or None."""
+        rows, cols = walk.shape
+
+        def corridor(r):
+            y = (r + 0.5) / rows
+            d = _ground_distance(y)
+            if d is None:
+                return None, None
+            half = CORRIDOR_HALF_M / (2 * math.tan(HFOV / 2) * d)
+            a, b = int(max(0, (0.5 - half) * cols)), int(min(cols, math.ceil((0.5 + half) * cols)))
+            return d, walk[r, a:max(b, a + 1)]
+
+        # The user must be standing on something walkable, otherwise there is no path to judge.
+        base = [corridor(r)[1] for r in range(rows - max(2, rows // 12), rows)]
+        if np.mean([c.mean() for c in base]) < 0.5:
+            return None
+        run = 0
+        for r in range(rows - 1, -1, -1):
+            d, cells = corridor(r)
+            if d is None or d > CAUTION_M:
+                break
+            if 1 - cells.mean() >= cls.BLOCKED:
+                run += 1
+                if run >= 2:
+                    return {"distance_m": round(d, 1), "row": round((r + 0.5) / rows, 3)}
+            else:
+                run = 0
+        return None
 
 
 class WalkGuide:
@@ -248,6 +331,7 @@ class WalkGuide:
         self._model = None
         self.tactile = TactileDetector()
         self.footpath = FootpathDetector()
+        self.path = PathDetector()
 
     def model(self):
         if self._model is None:
@@ -316,7 +400,9 @@ class WalkGuide:
                 continue
             if h["label"] in ("stairs", "curb"):
                 msg += " Step carefully."
-            elif h["label"] in ("open_drain", "pothole", "barrier", "bollard"):
+            elif h["label"] in OVERHEAD:
+                msg = f"{'Stop. ' if level == 'stop' else ''}Low branch at head height, {_fmt(d)}. Duck or go around."
+            elif h["label"] in ("open_drain", "pothole", "barrier", "bollard", "railing", "wall", "tree", "obstacle"):
                 way = "left" if sum(h["lateral_m"]) > 0 else "right"
                 msg += f" Go around on the {way}."
             rank = (level == "stop", -d)
@@ -330,6 +416,11 @@ class WalkGuide:
             objs = self.objects(img)
             found = self.footpath.detect(img, self.cfg["WALK_IMGSZ"])
             hazards, tactile = found if found else ([], self.tactile.detect(img))
+            try:
+                blocked = self.path.detect(img)
+            except Exception as exc:
+                log.warning("Path model failed: %s", exc)
+                blocked = None
         path = [o for o in objs if o["in_path"]]
         blocker = path[0] if path else None
         vehicles = [o for o in objs if o["label"] in VEHICLES and o["distance_m"] < VEHICLE_STOP_M and not o["in_path"]]
@@ -356,6 +447,20 @@ class WalkGuide:
             else:
                 parts.append(msg)
             key += [glevel, g["label"]]
+        reported = [o["distance_m"] for o in path] + [h["distance_m"] for h in hazards if h["in_path"]]
+        if blocked and not any(abs(d - blocked["distance_m"]) < 1.5 for d in reported):
+            # Something the detectors have no name for is covering the footpath.
+            if level == "clear":
+                level = "caution"
+            parts.append(f"Something on the path ahead, {_fmt(blocked['distance_m'])}. Slow down.")
+            key += ["blocked"]
+        edge = next((h for h in hazards if h.get("along") and not h["in_path"]), None)
+        if edge:
+            other = "right" if edge["along"] == "left" else "left"
+            parts.append(f"{GROUND[edge['label']][0]} close on your {edge['along']}. Keep {other}.")
+            if level == "clear":
+                level = "caution"
+            key += ["edge", edge["label"], edge["along"]]
         crossing = next((h for h in hazards if h["label"] == "crosswalk" and h["distance_m"] < 8), None)
         if crossing:
             parts.append("Zebra crossing ahead.")
@@ -403,6 +508,7 @@ class WalkGuide:
             "objects": objs,
             "tactile": tactile,
             "hazards": hazards,
+            "blocked": blocked,
             "width": w,
             "height": h,
             "latency_ms": int((time.perf_counter() - start) * 1000),

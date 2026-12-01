@@ -311,8 +311,18 @@ class VisionEngine:
         elif task == "color":
             out = {**analysis.analyze_color(img), "width": img.size[0], "height": img.size[1]}
         elif task == "money":
-            ocr = self.read_text(img)
-            out = {**ocr, **analysis.analyze_money(ocr["text"], img)}
+            try:
+                notes = analysis.detect_notes(img)
+            except Exception as exc:
+                log.warning("Currency model failed: %s", exc)
+                notes = None
+            if notes and notes["confident"]:
+                out = {"text": "", "blocks": [], **notes, "width": img.size[0], "height": img.size[1]}
+            else:
+                ocr = self.read_text(img)
+                out = {**ocr, **analysis.analyze_money(ocr["text"], img)}
+                if notes and not out.get("denomination"):
+                    out.update(notes)
         elif task == "people":
             people = self._faces().people(img, known or [])
             out = {"people": people, "summary": analysis.FaceEngine.describe(people),
